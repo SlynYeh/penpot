@@ -597,6 +597,52 @@
     (t/is (array? prompts))
     (t/is (= 0 (alength prompts)))))
 
+;; --- welcomeRender / showWelcomeName (build-init-config) ----------------
+
+(t/deftest build-init-config-omits-welcome-render-when-unset
+  (let [config (assistant/build-init-config
+                {:id-token "tok" :app-name "app"
+                 :agent-id "agent" :skill-name "skill"}
+                (:hooks (recording-hooks)))]
+    ;; the optional key is absent, so the SDK keeps its own welcome
+    (t/is (undefined? (obj/get config "welcomeRender")))
+    (t/is (false? (.hasOwnProperty config "welcomeRender")))))
+
+(t/deftest build-init-config-carries-welcome-render-string-when-set
+  (let [html   "<div class=\"welcome\">你好，我是 <b>设计助手</b></div>"
+        config (assistant/build-init-config
+                {:id-token "tok" :app-name "app"
+                 :agent-id "agent" :skill-name "skill"
+                 :welcome-render html}
+                (:hooks (recording-hooks)))]
+    (t/is (= html (obj/get config "welcomeRender")))))
+
+(t/deftest build-init-config-carries-welcome-render-fn-when-set
+  (let [render  (fn [] "<b>hi</b>")
+        config (assistant/build-init-config
+                {:id-token "tok" :app-name "app"
+                 :agent-id "agent" :skill-name "skill"
+                 :welcome-render render}
+                (:hooks (recording-hooks)))]
+    ;; handed over untouched: the SDK, not Penpot, decides when to call it
+    (t/is (fn? (obj/get config "welcomeRender")))
+    (t/is (identical? render (obj/get config "welcomeRender")))))
+
+(t/deftest build-init-config-always-sends-show-welcome-name-false
+  (doseq [config [(assistant/build-init-config
+                   {:id-token "tok" :app-name "app"
+                    :agent-id "agent" :skill-name "skill"}
+                   (:hooks (recording-hooks)))
+                  (assistant/build-init-config
+                   {:id-token "tok" :app-name "app"
+                    :agent-id "agent" :skill-name "skill"
+                    :platform-env "uat"
+                    :prompts (assistant/parse-prompts "a")
+                    :welcome-render "<div/>"}
+                   (:hooks (recording-hooks)))]]
+    (t/is (true? (.hasOwnProperty config "showWelcomeName")))
+    (t/is (false? (obj/get config "showWelcomeName")))))
+
 (t/deftest build-init-config-overlays-the-local-wiring
   (let [{:keys [events enriched hooks]} (recording-hooks)
         config (assistant/build-init-config

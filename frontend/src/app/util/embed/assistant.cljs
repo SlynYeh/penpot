@@ -14,7 +14,7 @@
   the `ai:*` SDK events). The channel is emit-only — no handshake, no
   request/response, no inbound listener. The init values the SDK needs
   are resolved locally (appName/agentId/skillName and the optional
-  prompts from the environment
+  prompts and welcome render from the environment
   configuration, the idToken from the host page's sessionStorage
   EBEE_USER_KEY), and postMessage does not queue messages, so the host
   page must install its message listener before the user opens the
@@ -151,19 +151,25 @@
   the locally resolved init values — the environment configured
   app/agent/skill names, the optional platform env, the recommended
   prompts (see `parse-prompts`, always sent, an empty JS array when
-  none are configured) and the idToken
+  none are configured), the optional welcome render and the idToken
   polled from the host page's sessionStorage — overlaid with the local
   wiring: the callback hooks, the getIdToken/defaultSkillName
   derivatives and the domMount layout. `xPlatformEnv` is optional: when
   no platform env is configured the key is left out, so the SDK reads
-  `undefined`. `getIdToken` re-reads the
-  sessionStorage on every call (the host may refresh the token; it must
-  write it back to EBEE_USER_KEY, Penpot never pulls it). Nothing else
-  is passed through: additional SDK config keys are added by adding an
-  environment variable, not by a generic channel. `load-id-token!` is
-  injectable (defaults to `load-id-token`) so the re-reading behavior
-  stays unit-testable."
-  [{:keys [id-token app-name agent-id skill-name platform-env prompts]}
+  `undefined`. `welcomeRender` is optional the same way: when no
+  welcome render is configured the key is left out (the SDK reads
+  `undefined`), and the value is handed over untouched — a string as
+  configured, a fn as the same object — the SDK decides when to call
+  it; Penpot never evaluates the configuration as code.
+  `showWelcomeName` is not configurable and always false. `getIdToken`
+  re-reads the sessionStorage on every call (the host may refresh the
+  token; it must write it back to EBEE_USER_KEY, Penpot never pulls it).
+  Nothing else is passed through: additional SDK config keys are added
+  by adding an environment variable, not by a generic channel.
+  `load-id-token!` is injectable (defaults to `load-id-token`) so the
+  re-reading behavior stays unit-testable."
+  [{:keys [id-token app-name agent-id skill-name platform-env prompts
+           welcome-render]}
    {:keys [enrich-message forward! load-id-token!]
     :or {load-id-token! load-id-token}}]
   (let [prompts-array (into-array
@@ -177,6 +183,8 @@
                     "agentId" agent-id
                     "skillName" skill-name
                     "prompts" prompts-array
+                    ;; Fixed by contract: the welcome title is never shown.
+                    "showWelcomeName" false
                     "getIdToken" (fn [] (p/resolved (load-id-token!)))
                     "defaultSkillName" skill-name
                     "layoutType" "domMount"
@@ -194,6 +202,12 @@
     ;; rather than set to nil or an empty string.
     (when (some? platform-env)
       (obj/set! config "xPlatformEnv" platform-env))
+    ;; Optional by contract, same as the platform env: an unset welcome
+    ;; render leaves the key out so the SDK keeps its own welcome. The
+    ;; value is handed over untouched (a string as configured, a fn as
+    ;; the same object): the SDK decides when to call it.
+    (when (some? welcome-render)
+      (obj/set! config "welcomeRender" welcome-render))
     config))
 
 ;; -------------------------------------------------------------------------

@@ -175,8 +175,8 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
 (function () {
   // AI 助手 SDK init 配置的三个必填字符串(fork 功能): appName / agentId /
   // skillName, 由 X_Assistant.init 消费; skillName 同时作为 SDK 的
-  // defaultSkillName。下方另有两个可选值 penpotXFrontPlatformEnv /
-  // penpotXFrontPrompts。
+  // defaultSkillName。下方另有三个可选值 penpotXFrontPlatformEnv /
+  // penpotXFrontPrompts / penpotXFrontWelcomeRender。
   // 仅当 penpotXFrontSdk 非空且处于同源 iframe 嵌入态时才有
   // 意义(助手 tab 还需宿主页面在同源 sessionStorage 写入 EBEE_USER_KEY 提供
   // idToken)。留空(默认)等价未配置, 前端归一为 null 后助手 tab 会立即进入
@@ -199,6 +199,12 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
   // 两条(不会报错); 需要竖线字符时请用全角 ｜。
   // Docker 部署: 可用环境变量 PENPOT_X_FRONT_PROMPTS 配置(值需加引号)。
   globalThis.penpotXFrontPrompts = "";
+  // 可选的欢迎语(新对话顶部的欢迎部分), 作为 init 参数 welcomeRender 传给 SDK;
+  // 值是欢迎内容字符串(一般是 HTML 片段), Penpot 原样透传、不解析。留空(默认)则
+  // 该键不传给 SDK(SDK 用自身默认欢迎语), 不影响助手 tab 启动。
+  // Docker 部署: 可用环境变量 PENPOT_X_FRONT_WELCOME_RENDER 配置(规则同上;
+  // compose 里取值须加引号, 多行标记建议用 |- 块标量)。
+  globalThis.penpotXFrontWelcomeRender = "";
 })();
 
 (function () {

@@ -396,13 +396,14 @@
              (fn [^js sdk id-token]
                (try
                  (let [config (assistant/build-init-config
-                               {:id-token     id-token
-                                :app-name     cf/x-front-app-name
-                                :agent-id     cf/x-front-agent-id
-                                :skill-name   cf/x-front-skill-name
-                                :platform-env cf/x-front-platform-env
-                                :prompts      (assistant/parse-prompts
-                                               cf/x-front-prompts)}
+                               {:id-token       id-token
+                                :app-name       cf/x-front-app-name
+                                :agent-id       cf/x-front-agent-id
+                                :skill-name     cf/x-front-skill-name
+                                :platform-env   cf/x-front-platform-env
+                                :prompts        (assistant/parse-prompts
+                                                 cf/x-front-prompts)
+                                :welcome-render cf/x-front-welcome-render}
                                {:enrich-message enrich-message
                                 :forward!       forward!})]
                    (-> (adopt-sdk-result (.init sdk config))

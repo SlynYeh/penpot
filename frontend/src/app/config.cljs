@@ -329,6 +329,23 @@
         (when-not (str/blank? value)
           value)))))
 
+(def x-front-welcome-render
+  "Optional welcome content handed to the host AI assistant SDK init
+   config as `welcomeRender` (the welcome section shown at the top of a
+   new chat). The SDK accepts a string or a fn returning one; the
+   environment can only carry the string form, which is passed through
+   untouched (no parsing). Configured via `penpotXFrontWelcomeRender`
+   in resources/config.js (docker: `PENPOT_X_FRONT_WELCOME_RENDER`).
+   Blank values are normalized to nil, and nil means the key is not
+   sent to the SDK at all (it keeps its own default welcome), so this
+   one is never part of the assistant tab's missing-config check. Only
+   meaningful together with `penpotXFrontSdk`."
+  (let [value (obj/get global "penpotXFrontWelcomeRender")]
+    (when (string? value)
+      (let [value (str/trim value)]
+        (when-not (str/blank? value)
+          value)))))
+
 (defn parse-beginner-guide-videos
   "Turns `penpotBeginnerGuideVideos` into a {id url} map. Blank or non-string
    values are dropped so a missing URL falls through to the modal placeholder.

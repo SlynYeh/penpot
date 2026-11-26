@@ -189,6 +189,10 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
   // 留空传空数组, 不影响助手 tab 启动。对应 docker env
   // PENPOT_X_FRONT_PROMPTS(值需加引号):
   globalThis.penpotXFrontPrompts = "帮我优化这个画板的间距|检查配色的对比度|为选中的组件生成使用说明";
+  // 可选的欢迎语(新对话顶部的欢迎部分), 作为 init 参数 welcomeRender 原样传给 SDK;
+  // 不设则该键不传给 SDK(SDK 用自身默认欢迎语)。对应 docker env
+  // PENPOT_X_FRONT_WELCOME_RENDER(值需加引号):
+  globalThis.penpotXFrontWelcomeRender = "<div style='text-align:center'>你好，我是 <b>Penpot Dev</b> 助手</div>";
 })();
 
 (function () {

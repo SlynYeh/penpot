@@ -253,6 +253,16 @@
         " | " +
         String(prompt.description);
     }
+    var welcomeRender = config ? config.welcomeRender : undefined;
+    var welcomeRenderText =
+      typeof welcomeRender === "function"
+        ? "function"
+        : typeof welcomeRender === "string"
+          ? "string (" +
+            welcomeRender.length +
+            ") " +
+            JSON.stringify(welcomeRender)
+          : "(not set)";
     summary.appendChild(
       text(
         "appName          : " +
@@ -266,6 +276,12 @@
           "\n" +
           "xPlatformEnv     : " +
           get("xPlatformEnv") +
+          "\n" +
+          "welcomeRender    : " +
+          welcomeRenderText +
+          "\n" +
+          "showWelcomeName  : " +
+          get("showWelcomeName") +
           "\n" +
           promptsText,
       ),

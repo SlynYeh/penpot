@@ -217,6 +217,16 @@ services:
       # inside it would corrupt the compose parsing; a literal `$` must
       # be written `$$` (compose interpolates it).
       # PENPOT_X_FRONT_PROMPTS: "Prompt one|Prompt two"
+      # Optional: the welcome section shown at the top of a new chat,
+      # handed to the SDK as the init key `welcomeRender` — the value
+      # travels untouched (no parsing on the Penpot side; the SDK's
+      # function form cannot be configured from here). Unset or blank
+      # leaves the key out of the init config entirely (the SDK keeps
+      # its own default welcome) and never makes the assistant tab
+      # fail. Quote the value (a `|-` block scalar suits multi-line
+      # markup); a literal `$` must be written `$$` (compose
+      # interpolates it).
+      # PENPOT_X_FRONT_WELCOME_RENDER: "<div class=\"ai-welcome\">Hello</div>"
 
   penpot-backend:
     image: "penpotapp/backend:${PENPOT_VERSION:-2.16}"

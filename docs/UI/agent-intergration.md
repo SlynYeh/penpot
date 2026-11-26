@@ -77,7 +77,8 @@ useEffect(() => {
 > [agent-intergration-v2-postMessage-event.md](./agent-intergration-v2-postMessage-event.md)
 > 的「初始化参数来源」为准：`appName` / `agentId` / `skillName` / `idToken` 不再由宿主经
 > postMessage 提供；`prompts` 改由 Penpot 侧环境变量 `PENPOT_X_FRONT_PROMPTS`（`|` 分隔的字符串）
-> 配置，`appImage` 等其余宿主侧示例项 Penpot 不会注入。
+> 配置，`welcomeRender` 由 `PENPOT_X_FRONT_WELCOME_RENDER` 配置、`showWelcomeName` 固定为 `false`，
+> `appImage` 等其余宿主侧示例项 Penpot 不会注入。
 
 ### 配置参数
 

@@ -84,6 +84,8 @@ SDK `init` 所需的参数不再经 postMessage 获取：
 | `skillName` | `PENPOT_X_FRONT_SKILL_NAME` → `penpotXFrontSkillName`（同时作为 `defaultSkillName`） |
 | `xPlatformEnv`（可选） | `PENPOT_X_FRONT_PLATFORM_ENV` → `penpotXFrontPlatformEnv`；未配置或为空白时**不传该键**，SDK 侧读到 `undefined`，不影响助手 tab 启动 |
 | `prompts`（可选） | `PENPOT_X_FRONT_PROMPTS` → `penpotXFrontPrompts`，值是**半角 `\|` 分隔的一个字符串**；Penpot 把它切成 `Array<{key, triggerChat, description}>`（规则见表后）；未配置或为空白时传**空数组**，不影响助手 tab 启动 |
+| `welcomeRender`（可选） | `PENPOT_X_FRONT_WELCOME_RENDER` → `penpotXFrontWelcomeRender`；值是欢迎内容字符串（新对话顶部的欢迎部分，一般是一段 HTML），Penpot **原样透传**；未配置或为空白时**不传该键**，SDK 用自身默认欢迎语，不影响助手 tab 启动 |
+| `showWelcomeName` | Penpot 侧**固定传 `false`**（不显示欢迎语标题）；没有对应 env，不可配置 |
 | `idToken` | 宿主在与 Penpot iframe **同源**的 sessionStorage 写入 `EBEE_USER_KEY`，值为 JSON `{ idToken: "xxx" }` |
 
 `prompts` 的解析在 Penpot 前端完成（entrypoint 只把字符串原样写进 js/config.js）：
@@ -95,6 +97,16 @@ SDK `init` 所需的参数不再经 postMessage 获取：
   这不会报错，只会被切开——`对比 A|B 两个方案` 会变成 `对比 A` 和 `B 两个方案` 两条提示词。
   确实需要竖线时用全角 `｜`；全角 `｜`、换行都是普通字符。
 - compose 里取值须加引号（否则 ` #`、`: ` 会破坏 YAML）；字面 `$` 须写成 `$$`（compose 会做插值）。
+
+`welcomeRender` 不做解析（entrypoint 只把字符串 trim + 转义后写进 js/config.js，Penpot 原样交给 SDK）：
+
+- SDK 侧类型是 `string | (() => string)`。env / yaml 只能给出字符串形态；函数形态只在代码直接调用
+  `build-init-config` 时才会出现，同样原样透传（Penpot 不调用它，由 SDK 决定何时调用）。Penpot
+  **不会**把配置的字符串当 JS 代码求值。
+- 值进入 js/config.js 的方式与其它 init 字符串相同，HTML 里的引号、反斜杠、换行都安全；compose 里
+  取值须加引号（多行标记建议用 `|-` 块标量）；字面 `$` 须写成 `$$`（compose 会做插值）。
+- 配置内容属于运维可信输入：Penpot 不做转义或过滤，如何渲染由 SDK 决定。
+- `showWelcomeName` 与配置无关：Penpot 每次都传 `false`（不显示欢迎语标题）。
 
 约束：
 
@@ -109,7 +121,7 @@ SDK `init` 所需的参数不再经 postMessage 获取：
 - SDK 的 `getIdToken()` 每次调用都重新读取 `EBEE_USER_KEY`：宿主刷新 token 后**必须
   回写**该 key，否则 SDK 永远拿到旧值（Penpot 不会主动向宿主索取）。
 - 宿主无法再透传任何其它 SDK 配置键（如 `theme`、`appImage`）：新增配置项一律走
-  「Penpot 侧新增 env 变量并发版」（`xPlatformEnv`、`prompts` 即如此），不存在通用 JSON 通道。
+  「Penpot 侧新增 env 变量并发版」（`xPlatformEnv`、`prompts`、`welcomeRender` 即如此），不存在通用 JSON 通道。
 - 发布次序：① 宿主先按新契约写 `EBEE_USER_KEY`（旧 `ready` / `getInitParams` handler
   可先留着，无害）→ ② 升级 Penpot → ③ 观察期后宿主再删旧 handler。Penpot 先上而宿主
   未写 key 时助手 tab 必然进入错误态。

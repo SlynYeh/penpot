@@ -274,7 +274,10 @@
     (let [[tick _] (first @(:scheduled io))]
       (tick)
       (t/is (= 1 (count @(:opened io))))
-      (t/is (empty? @(:scheduled io))))
+      ;; the fake only appends to the schedule record, so the first
+      ;; re-schedule stays listed: an unchanged count proves the poll
+      ;; stopped once the chat was opened
+      (t/is (= 1 (count @(:scheduled io))) "no further poll after opening"))
     (cancel!)))
 
 (t/deftest start-auto-open-polls-until-values-arrive

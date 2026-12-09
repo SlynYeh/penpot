@@ -212,35 +212,81 @@ update_hide_tokens() {
   fi
 }
 
+valid_embed_parent_origins() {
+  # Prints the PENPOT_EMBED_PARENT_ORIGIN entries that pass validation,
+  # as a comma separated list (whitespace stripped, trailing slashes
+  # removed, invalid entries warned and dropped); prints nothing for an
+  # unset value, the "none" sentinel, or a list where nothing survived.
+  local raw="${PENPOT_EMBED_PARENT_ORIGIN:-}";
+  # strip whitespace so that " none " works and list items may be
+  # written with spaces around the commas
+  raw="${raw//[[:space:]]/}";
+
+  if [ -z "$raw" ] || [ "${raw,,}" == "none" ]; then
+    return;
+  fi
+
+  local rest="$raw" entry origin out="";
+  while [ -n "$rest" ]; do
+    if [[ "$rest" == *,* ]]; then
+      entry="${rest%%,*}";
+      rest="${rest#*,}";
+    else
+      entry="${rest}";
+      rest="";
+    fi
+
+    [ -z "$entry" ] && continue;
+
+    # Entries are interpolated into a double quoted JS string and into
+    # the nginx config, so a quote, a backslash or a newline would be
+    # an injection. Only accept bare origins made of non-empty dot
+    # separated labels, optionally with a leading `*.` wildcard label,
+    # a digits-only port and/or a trailing slash.
+    if [[ ! "$entry" =~ ^https?://(\*\.)?[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*(:[0-9]+)?/?$ ]]; then
+      echo "nginx-entrypoint: dropping invalid PENPOT_EMBED_PARENT_ORIGIN entry '${entry}'" >&2;
+      continue;
+    fi
+
+    origin="${entry%/}";
+    if [ -z "$out" ]; then
+      out="${origin}";
+    else
+      out="${out},${origin}";
+    fi
+  done
+
+  [ -n "$out" ] && printf '%s' "$out";
+}
+
 update_embed_parent_origin() {
-  # Origin of the third party system embedding the app in an iframe, used
-  # both as the postMessage target origin and to validate the origin of the
-  # credentials the parent sends back. Overrides the js/config.js default.
-  # The special value "none" (case insensitive) clears it, falling back to
-  # a wildcard target origin that accepts credentials from any window.
+  # Origin(s) of the third party system embedding the app in an iframe,
+  # used both as the postMessage target origin(s) and to validate the
+  # origin of the credentials the parent sends back. Accepts a comma
+  # separated list of origins; each entry may carry a leading `*.`
+  # wildcard label (https://*.example.com). Overrides the js/config.js
+  # default. The special value "none" (case insensitive) writes the
+  # clearing default: the frontend then skips origin validation
+  # altogether, accepting credentials from any window. "none" does NOT
+  # change the nginx framing policy.
   if [ -z "${PENPOT_EMBED_PARENT_ORIGIN:-}" ]; then
     return;
   fi
 
-  local raw="${PENPOT_EMBED_PARENT_ORIGIN}";
-  # strip whitespace so that " none " works too
-  raw="${raw//[[:space:]]/}";
-
+  local raw="${PENPOT_EMBED_PARENT_ORIGIN//[[:space:]]/}";
   if [ "${raw,,}" == "none" ]; then
     printf 'globalThis.penpotEmbedParentOrigin = "";\n' >> "$1";
     return;
   fi
 
-  # The value is interpolated into a double quoted JS string, so a quote, a
-  # backslash or a newline would break the whole js/config.js file (every
-  # other global in it stops being assigned). Only accept a bare origin,
-  # optionally with a trailing slash.
-  if [[ ! "$raw" =~ ^https?://[A-Za-z0-9._:-]+/?$ ]]; then
-    echo "nginx-entrypoint: PENPOT_EMBED_PARENT_ORIGIN must be an origin like https://portal.example.com; keeping the js/config.js default" >&2;
+  local origins;
+  origins="$(valid_embed_parent_origins)";
+  if [ -z "$origins" ]; then
+    echo "nginx-entrypoint: PENPOT_EMBED_PARENT_ORIGIN had no valid origin entries; keeping the js/config.js default" >&2;
     return;
   fi
 
-  printf 'globalThis.penpotEmbedParentOrigin = "%s";\n' "$raw" >> "$1";
+  printf 'globalThis.penpotEmbedParentOrigin = "%s";\n' "$origins" >> "$1";
 }
 
 update_embed_timeout_ms() {
@@ -266,33 +312,61 @@ update_embed_timeout_ms() {
 }
 
 update_frame_ancestors() {
-  # Let the third party system that embeds the app actually frame it. The
+  # Let the third party systems that embed the app actually frame it. The
   # bundled `add_header X-Frame-Options SAMEORIGIN` makes the browser refuse
   # cross origin framing, which no amount of frontend handshake can work
-  # around, so when a parent origin is configured the X-Frame-Options line is
-  # swapped for the equivalent CSP directive naming that origin.
+  # around, so when parent origins are configured the X-Frame-Options line
+  # is swapped for the equivalent CSP directive naming them.
   #
-  # Only an explicit origin opens this up: unset, empty and "none" keep the
-  # SAMEORIGIN default, and a wildcard is not expressible on purpose (it would
-  # let any site frame the app). `'self'` stays in the list because the app
-  # frames itself (rasterizer, render, viewer).
-  local raw="${PENPOT_EMBED_PARENT_ORIGIN:-}";
-  raw="${raw//[[:space:]]/}";
-
-  if [ -z "$raw" ] || [ "${raw,,}" == "none" ]; then
+  # Only explicit origins/patterns open this up: unset, empty and "none"
+  # keep the SAMEORIGIN default, and a bare wildcard is not expressible on
+  # purpose (it would let any site frame the app). `'self'` stays in the
+  # list because the app frames itself (rasterizer, render, viewer).
+  if [ -z "${PENPOT_EMBED_PARENT_ORIGIN:-}" ]; then
     return;
   fi
 
-  # Same validation as update_embed_parent_origin: only a bare origin, since
-  # the value is interpolated into the nginx config and anything able to break
-  # out of the quoted string would be a config injection.
-  if [[ ! "$raw" =~ ^https?://[A-Za-z0-9._:-]+/?$ ]]; then
-    echo "nginx-entrypoint: PENPOT_EMBED_PARENT_ORIGIN must be an origin like https://portal.example.com; keeping X-Frame-Options: SAMEORIGIN" >&2;
+  local raw="${PENPOT_EMBED_PARENT_ORIGIN//[[:space:]]/}";
+  if [ "${raw,,}" == "none" ]; then
     return;
   fi
 
-  local origin="${raw%/}";
-  local policy="add_header Content-Security-Policy \"frame-ancestors 'self' ${origin}\" always;";
+  local origins;
+  origins="$(valid_embed_parent_origins)";
+  if [ -z "$origins" ]; then
+    echo "nginx-entrypoint: PENPOT_EMBED_PARENT_ORIGIN had no valid origin entries; keeping X-Frame-Options: SAMEORIGIN" >&2;
+    return;
+  fi
+
+  # Comma separated entries become space separated CSP host-sources. A
+  # `*.host` wildcard source matches subdomains only, while the frontend
+  # matcher also accepts the bare domain, so every wildcard entry also
+  # emits its bare-host source to keep the framing policy at parity.
+  local rest="$origins" entry sources="" bare;
+  while [ -n "$rest" ]; do
+    if [[ "$rest" == *,* ]]; then
+      entry="${rest%%,*}";
+      rest="${rest#*,}";
+    else
+      entry="${rest}";
+      rest="";
+    fi
+
+    [ -z "$entry" ] && continue;
+
+    if [ -z "$sources" ]; then
+      sources="${entry}";
+    else
+      sources="${sources} ${entry}";
+    fi
+
+    if [[ "$entry" == *"://*."* ]]; then
+      bare="${entry//\*./}";
+      sources="${sources} ${bare}";
+    fi
+  done
+
+  local policy="add_header Content-Security-Policy \"frame-ancestors 'self' ${sources}\" always;";
 
   # Rewritten with grep + mv rather than `sed -i`: the in-place flag is not
   # portable across the busybox/BSD/GNU seds this script may run under.
@@ -373,9 +447,10 @@ update_x_front_sdk() {
   # The value is interpolated into a double quoted JS string, so a quote or
   # a backslash would break the whole js/config.js file, and a backtick or
   # angle brackets would let the URI escape the script tag downstream.
-  # Deliberately wider than the bare-origin check of
-  # update_embed_parent_origin: paths and query strings are part of the
-  # value. Regex spelling note: POSIX ERE has no \[ \] escapes inside a
+  # Deliberately wider than the origin checks of
+  # valid_embed_parent_origins (bare origins and `*.` wildcard labels
+  # only): paths and query strings are part of the value. Regex
+  # spelling note: POSIX ERE has no \[ \] escapes inside a
   # bracket expression (that spelling fails to compile), so the literal ]
   # is placed first in the list, where both [ and ] are plain members.
   local re='^(https?://|/)[]A-Za-z0-9._~:/?#[@!$&*+,;=%-]+$';
@@ -385,6 +460,43 @@ update_x_front_sdk() {
   fi
 
   printf 'globalThis.penpotXFrontSdk = "%s";\n' "$raw" >> "$1";
+}
+
+update_x_front_init_config() {
+  # Plain strings for the assistant SDK init config (app / agent /
+  # skill names, the optional platform env, the optional prompts list
+  # and the optional welcome render). PENPOT_X_FRONT_PROMPTS and
+  # PENPOT_X_FRONT_WELCOME_RENDER are passed through as single strings:
+  # the `|` splitting of the prompts happens in the frontend, and the
+  # welcome render is markup handed to the SDK (not validated here).
+  # Unlike PENPOT_X_FRONT_SDK there is no URL to validate and no "none"
+  # sentinel: an empty or whitespace-only value
+  # equals "unset" and the js/config.js empty default is kept. The
+  # values are still embedded in double quoted JS string literals, so
+  # they MUST go through js_escape — a quote, backslash or newline
+  # would corrupt the whole js/config.js (every frontend knob, not
+  # just the assistant tab).
+  local pairs=(
+    "PENPOT_X_FRONT_APP_NAME:penpotXFrontAppName"
+    "PENPOT_X_FRONT_AGENT_ID:penpotXFrontAgentId"
+    "PENPOT_X_FRONT_SKILL_NAME:penpotXFrontSkillName"
+    "PENPOT_X_FRONT_PLATFORM_ENV:penpotXFrontPlatformEnv"
+    "PENPOT_X_FRONT_PROMPTS:penpotXFrontPrompts"
+    "PENPOT_X_FRONT_WELCOME_RENDER:penpotXFrontWelcomeRender"
+  )
+  local pair env_name config_key raw
+  for pair in "${pairs[@]}"; do
+    env_name="${pair%%:*}"
+    config_key="${pair##*:}"
+    raw="${!env_name:-}"
+    # Trim leading/trailing whitespace on a copy: "  " equals unset.
+    raw="${raw#"${raw%%[![:space:]]*}"}"
+    raw="${raw%"${raw##*[![:space:]]}"}"
+    if [ -z "$raw" ]; then
+      continue;
+    fi
+    printf 'globalThis.%s = "%s";\n' "$config_key" "$(js_escape "$raw")" >> "$1"
+  done
 }
 
 update_flags /var/www/app/js/config.js
@@ -400,6 +512,7 @@ update_embed_timeout_ms /var/www/app/js/config.js
 update_show_beginner_guide /var/www/app/js/config.js
 update_beginner_guide_videos /var/www/app/js/config.js
 update_x_front_sdk /var/www/app/js/config.js
+update_x_front_init_config /var/www/app/js/config.js
 
 #########################################
 ## Nginx Config

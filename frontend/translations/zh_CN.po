@@ -5448,6 +5448,10 @@ msgstr "文本变换"
 msgid "workspace.assets.ungroup"
 msgstr "解组"
 
+#: src/app/main/ui/workspace.cljs:210
+msgid "workspace.banner.chrome-recommendation"
+msgstr "为保证流畅的使用体验，推荐使用Chrome浏览器(95以上版本)，360浏览器可能出现卡顿。"
+
 #: src/app/main/ui/onboarding/beginner_guide.cljs:284
 msgid "workspace.beginner-guide.done"
 msgstr "完成"
@@ -5892,9 +5896,17 @@ msgstr "升级您的计划"
 msgid "workspace.header.menu.option.preferences"
 msgstr "首选项"
 
+#: src/app/main/ui/workspace/main_menu.cljs:906
+msgid "workspace.header.menu.option.prototype-code"
+msgstr "原型出码"
+
 #: src/app/main/ui/workspace/main_menu.cljs:830
 msgid "workspace.header.menu.option.view"
 msgstr "视图"
+
+#: src/app/main/ui/workspace/main_menu.cljs:838
+msgid "workspace.header.menu.prototype-code.guide.body"
+msgstr "点击“原型出码”，了解原型图快速转代码具体方法。"
 
 #: src/app/main/ui/workspace/main_menu.cljs:523
 msgid "workspace.header.menu.redo"
@@ -6272,11 +6284,7 @@ msgstr "单击 + 按钮以添加交互。"
 
 #: src/app/main/ui/workspace/sidebar/options.cljs
 msgid "workspace.options.assistant"
-msgstr "AI助手"
-
-#: src/app/main/ui/workspace/sidebar/assistant.cljs
-msgid "workspace.options.assistant.error.handshake"
-msgstr "无法连接宿主页面。"
+msgstr "原型·X"
 
 #: src/app/main/ui/workspace/sidebar/assistant.cljs
 msgid "workspace.options.assistant.error.params"
@@ -6287,8 +6295,36 @@ msgid "workspace.options.assistant.error.sdk"
 msgstr "助手 SDK 加载或初始化失败。"
 
 #: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history"
+msgstr "历史对话"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.empty"
+msgstr "暂无历史对话"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.error"
+msgstr "历史对话加载失败"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.group.last-30-days"
+msgstr "近30天"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.group.last-7-days"
+msgstr "近7天"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.group.today"
+msgstr "当天"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
 msgid "workspace.options.assistant.loading"
-msgstr "正在连接 AI 助手…"
+msgstr "正在连接原型·X…"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.new-session"
+msgstr "新对话"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/blur.cljs
 #, unused

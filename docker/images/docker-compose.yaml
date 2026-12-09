@@ -145,21 +145,26 @@ services:
       # Set to "none" to always fall back to 最近颜色.
       # An empty value counts as unset (the js/config.js default is kept).
       PENPOT_DEFAULT_PALETTE_LIBRARY: "40e06342-8830-80d6-8008-9b0e302c3f65"
-      # Iframe embedding (fork feature): MUST be set to the origin of the third
-      # party system that embeds the app, otherwise the handshake keeps the
-      # js/config.js default (empty -> wildcard) and accepts credentials from
-      # any window. Used as the postMessage target origin for the ready message
-      # and to validate the origin of the X-token / X-ClientId credentials the
-      # parent sends back, which are then added as request headers to every
-      # backend call. Must be a bare origin, optionally with a trailing slash;
-      # invalid values are rejected with a warning and the default is kept.
-      # Set to "none" to clear it. An empty value counts as unset.
-      # Setting it also switches the framing policy: nginx replaces
-      # X-Frame-Options: SAMEORIGIN with
-      # Content-Security-Policy: frame-ancestors 'self' <origin>, which is what
-      # makes the browser render the app in a cross origin iframe at all. Leave
-      # it unset to keep SAMEORIGIN (no cross origin framing).
-      # PENPOT_EMBED_PARENT_ORIGIN: "https://portal.example.com"
+      # Iframe embedding (fork feature): MUST be set to the origin(s) of the
+      # third party system(s) that embed the app, otherwise the handshake
+      # keeps the js/config.js default (empty -> wildcard) and accepts
+      # credentials from any window. Used as the postMessage target origin(s)
+      # of the assistant event channel and to validate the origin of the X-token /
+      # X-ClientId credentials the parent sends back, which are then added as
+      # request headers to every backend call. Accepts a comma separated list
+      # of bare origins, optionally with a trailing slash and/or a leading
+      # `*.` wildcard label (https://*.example.com matches the bare domain
+      # and any depth of subdomains, same scheme and port); invalid entries
+      # are dropped with a warning, and a list where nothing survives keeps
+      # the default. Set to "none" to skip postMessage origin validation
+      # entirely (does NOT change the framing policy). An empty value counts
+      # as unset.
+      # Setting it (except "none") also switches the framing policy: nginx
+      # replaces X-Frame-Options: SAMEORIGIN with
+      # Content-Security-Policy: frame-ancestors 'self' <origin...>, which is
+      # what makes the browser render the app in a cross origin iframe at
+      # all. Leave it unset to keep SAMEORIGIN (no cross origin framing).
+      # PENPOT_EMBED_PARENT_ORIGIN: "https://portal.example.com,https://*.other.example.net"
       # Iframe embedding (fork feature): how long the boot waits for the
       # credentials from the parent window before starting up anyway, in
       # milliseconds. Only digits are accepted; anything else is rejected with
@@ -182,8 +187,46 @@ services:
       # PENPOT_X_FRONT_SDK: "/assistant/mock-assistant-sdk.js"
       # (when driving it from the bundled dev host page
       # /assistant/dev-host.html, keep PENPOT_EMBED_PARENT_ORIGIN unset
-      # or set to the instance's own origin; a remote origin makes the
-      # assistant handshake time out silently)
+      # or set to the instance's own origin; a remote origin silently
+      # breaks the assistant event channel)
+      # Host AI assistant tab (fork feature): plain display strings handed
+      # to the assistant SDK init config (appName / agentId / skillName),
+      # sourced from the environment — the getInitParams postMessage round
+      # trip was removed. When one of these three is unset, empty or
+      # whitespace-only the assistant tab fails fast with a configuration
+      # error that names the missing key in the logs. Values are escaped
+      # into js/config.js. The optional platform env further down never
+      # makes the tab fail.
+      # The SDK also needs an idToken: the embedding page must write
+      # sessionStorage "EBEE_USER_KEY" = JSON {idToken: "..."} in a
+      # same-origin (same scheme/host/port) context before the tab opens.
+      # PENPOT_X_FRONT_APP_NAME: "Portal Design"
+      # PENPOT_X_FRONT_AGENT_ID: "penpot-agent"
+      # PENPOT_X_FRONT_SKILL_NAME: "penpot-helper"
+      # Optional: the platform environment handed to the SDK as the init
+      # key `xPlatformEnv`. Unset or blank leaves the key out of the
+      # init config entirely (the SDK reads undefined).
+      # PENPOT_X_FRONT_PLATFORM_ENV: "prod"
+      # Optional: recommended prompts handed to the SDK as the init key
+      # `prompts` — one half-width `|` separated string; each piece is
+      # trimmed, empty pieces are dropped, repeats are deduplicated
+      # (first occurrence wins). A `|` has no escape: wherever it
+      # appears it starts a new prompt (no error), so use the full-width
+      # `｜` if a prompt needs a vertical bar. Unset or blank sends an
+      # empty list and never makes the assistant tab fail. The value must be quoted, or ` #` / `: `
+      # inside it would corrupt the compose parsing; a literal `$` must
+      # be written `$$` (compose interpolates it).
+      # PENPOT_X_FRONT_PROMPTS: "Prompt one|Prompt two"
+      # Optional: the welcome section shown at the top of a new chat,
+      # handed to the SDK as the init key `welcomeRender` — the value
+      # travels untouched (no parsing on the Penpot side; the SDK's
+      # function form cannot be configured from here). Unset or blank
+      # leaves the key out of the init config entirely (the SDK keeps
+      # its own default welcome) and never makes the assistant tab
+      # fail. Quote the value (a `|-` block scalar suits multi-line
+      # markup); a literal `$` must be written `$$` (compose
+      # interpolates it).
+      # PENPOT_X_FRONT_WELCOME_RENDER: "<div class=\"ai-welcome\">Hello</div>"
 
   penpot-backend:
     image: "penpotapp/backend:${PENPOT_VERSION:-2.16}"

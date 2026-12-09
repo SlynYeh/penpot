@@ -186,6 +186,25 @@ export class PenpotUtils {
         return this.findPage((page) => page.name.toLowerCase() === name.toLowerCase());
     }
 
+    /**
+     * Checks whether the new render engine (WebGL, `render-wasm/v1`) draws the open file.
+     * When it returns false, the file renders with the SVG engine.
+     *
+     * @returns true iff the open file has the `render-wasm/v1` feature active
+     * @throws Error if no file is open or the Penpot version does not expose the file features
+     */
+    public static isWasmRenderer(): boolean {
+        const file = penpot.currentFile;
+        if (!file) {
+            throw new Error("No file is open");
+        }
+        const features = file.features;
+        if (!Array.isArray(features)) {
+            throw new Error("This Penpot version does not expose the file features");
+        }
+        return features.includes("render-wasm/v1");
+    }
+
     public static getPageForShape(shape: Shape): Page | null {
         for (const page of penpot.currentFile!.pages) {
             if (page.getShapeById(shape.id)) {
@@ -214,8 +233,6 @@ export class PenpotUtils {
     public static getBounds(shape: Shape): Bounds {
         if (shape.type === "text") {
             const text = shape as Text;
-            // TODO: Remove ts-ignore once type definitions are updated
-            // @ts-ignore
             return text.textBounds;
         } else {
             return shape.bounds;
@@ -473,7 +490,6 @@ export class PenpotUtils {
      */
     public static findTokensByName(name: string): any[] {
         const tokens: any[] = [];
-        // @ts-ignore
         const tokenCatalog = penpot.library.local.tokens;
 
         for (const set of tokenCatalog.sets) {
@@ -494,7 +510,6 @@ export class PenpotUtils {
      * @returns The first matching token, or null if not found
      */
     public static findTokenByName(name: string): any | null {
-        // @ts-ignore
         const tokenCatalog = penpot.library.local.tokens;
 
         for (const set of tokenCatalog.sets) {
@@ -515,7 +530,6 @@ export class PenpotUtils {
      * @returns The TokenSet containing this token, or null if not found
      */
     public static getTokenSet(token: any): any | null {
-        // @ts-ignore
         const tokenCatalog = penpot.library.local.tokens;
 
         for (const set of tokenCatalog.sets) {
@@ -544,7 +558,7 @@ export class PenpotUtils {
      * @example
      * // Three button variants differing in Size
      * // Given three main components s, m, l (here: the first three main components on the page)
-     * const [s, m, l] = penpot.currentPage.findAllShapes(sh => sh.isMainComponent()).slice(0, 3) as Board[];
+     * const [s, m, l] = PenpotUtils.findShapes(sh => sh.isComponentMainInstance(), penpot.root).slice(0, 3) as Board[];
      * const container = PenpotUtils.createVariantContainer([
      *   { shape: s, properties: { Size: 'Small' } },
      *   { shape: m, properties: { Size: 'Medium' } },
@@ -571,7 +585,6 @@ export class PenpotUtils {
         }
 
         // 1. Create the variant container
-        // @ts-ignore — createVariantFromComponents was added after plugin-types@1.4.1
         const container: VariantContainer = (penpot as any).createVariantFromComponents(components.map((c) => c.shape));
         const variants = container.variants;
         if (!variants) {
@@ -617,7 +630,6 @@ export class PenpotUtils {
      */
     public static tokenOverview(): Record<string, Record<string, string[]>> {
         const overview: Record<string, Record<string, string[]>> = {};
-        // @ts-ignore
         const tokenCatalog = penpot.library.local.tokens;
 
         for (const set of tokenCatalog.sets) {

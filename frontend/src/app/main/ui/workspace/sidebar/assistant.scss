@@ -6,6 +6,7 @@
 
 @use "ds/_sizes.scss" as *;
 @use "ds/_borders.scss" as *;
+@use "ds/_utils.scss" as *;
 
 .assistant-tab {
   position: relative;
@@ -23,6 +24,27 @@
   min-height: 0;
   overflow: hidden;
   padding: 10px;
+
+  // The assistant SDK renders its UI (Semi Design + Ant Design + lucide
+  // internals) directly into this div — no iframe — so this module's css
+  // reaches it. These overrides hide footer chrome the embedded tab does
+  // not want: the knowledge-base entry, the model tag and the usage tips.
+  // All names are SDK-internal (including the emotion hash `.css-am3cdm`)
+  // and may drift on SDK updates.
+  :global(.semi-aiChatInput-footer-action) {
+    :global(.lucide-book-open),
+    :global(.css-am3cdm) {
+      display: none;
+    }
+  }
+
+  :global(.semi-aiChatInput-footer-configure) :global(.ant-tag.css-am3cdm) {
+    display: none;
+  }
+
+  :global([class^="minTips"]) {
+    display: none;
+  }
 }
 
 .status {
@@ -60,4 +82,142 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+// v2: chat view action bar (IMG_4245) — flat icon+text buttons, right
+// aligned, no background and no border. Buttons sit 16 apart and are
+// vertically centered (spec).
+.action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--sp-l);
+  padding: 6px 16px 0;
+}
+
+.action-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 0;
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: px2rem(12);
+  font-weight: 400;
+  color: #505463;
+  cursor: pointer;
+
+  // 16x16 glyph (icon* size "m"); the ds icon strokes itself with
+  // currentColor, so the icon gray is set apart from the text color
+  // (spec: icon #495e74, text #505463).
+  svg {
+    color: #495e74;
+  }
+
+  &:hover {
+    color: var(--color-foreground-primary);
+
+    svg {
+      color: var(--color-foreground-primary);
+    }
+  }
+}
+
+// v2: history view header (IMG_4244) — back arrow + title, whole row
+// clickable. Sits 8 above the history list (spec).
+.history-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 10px;
+  margin-bottom: var(--sp-s);
+  cursor: pointer;
+
+  &:focus-visible {
+    outline: 2px solid var(--color-foreground-primary);
+    outline-offset: -2px;
+  }
+}
+
+// 19x19 back arrow, 4 from the title (spec). Hand-rolled next to the
+// head because icon* only renders the fixed s/m/l sizes.
+.history-back-icon {
+  display: block;
+  flex: none;
+  width: px2rem(19);
+  height: px2rem(19);
+  fill: none;
+  stroke: #8694a3;
+}
+
+.history-head-label {
+  font-size: px2rem(13);
+  font-weight: 600;
+  color: #000;
+  white-space: nowrap;
+}
+
+.history-state {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-m);
+  padding: var(--sp-m);
+}
+
+// v2.1: the list is grouped by session age (today / last 7 days /
+// last 30 days); groups sit 10 apart (spec).
+.history-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 4px 6px 10px;
+  overflow: auto;
+}
+
+.history-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.history-group-title {
+  // 10 above the first item; the items themselves sit flush (gap 0)
+  margin-bottom: 10px;
+
+  // aligns with the item title text (items carry padding 8)
+  padding: 0 8px;
+  font-size: px2rem(12);
+  font-weight: 500;
+  color: #8694a3;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px;
+  border-radius: $br-4;
+  cursor: pointer;
+
+  &:hover {
+    background: rgb(16 28 88 / 0.07);
+  }
+}
+
+.history-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: px2rem(14);
+  font-weight: 400;
+  color: #000;
 }

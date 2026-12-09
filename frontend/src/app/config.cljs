@@ -266,6 +266,86 @@
         (when-not (str/blank? value)
           value)))))
 
+(def x-front-app-name
+  "Application name handed to the host AI assistant SDK init config.
+   Configured via `penpotXFrontAppName` in resources/config.js (docker:
+   `PENPOT_X_FRONT_APP_NAME`). Blank values are normalized to nil; the
+   assistant tab fail-fasts with :missing-config when any of the three
+   x-front init strings is nil. Only meaningful together with
+   `penpotXFrontSdk`."
+  (let [value (obj/get global "penpotXFrontAppName")]
+    (when (string? value)
+      (let [value (str/trim value)]
+        (when-not (str/blank? value)
+          value)))))
+
+(def x-front-agent-id
+  "Agent id handed to the host AI assistant SDK init config. Configured
+   via `penpotXFrontAgentId` in resources/config.js (docker:
+   `PENPOT_X_FRONT_AGENT_ID`). Blank values are normalized to nil."
+  (let [value (obj/get global "penpotXFrontAgentId")]
+    (when (string? value)
+      (let [value (str/trim value)]
+        (when-not (str/blank? value)
+          value)))))
+
+(def x-front-skill-name
+  "Skill name handed to the host AI assistant SDK init config (also the
+   `defaultSkillName` the SDK receives). Configured via
+   `penpotXFrontSkillName` in resources/config.js (docker:
+   `PENPOT_X_FRONT_SKILL_NAME`). Blank values are normalized to nil."
+  (let [value (obj/get global "penpotXFrontSkillName")]
+    (when (string? value)
+      (let [value (str/trim value)]
+        (when-not (str/blank? value)
+          value)))))
+
+(def x-front-platform-env
+  "Optional platform environment handed to the host AI assistant SDK
+   init config as `xPlatformEnv`. Configured via `penpotXFrontPlatformEnv`
+   in resources/config.js (docker: `PENPOT_X_FRONT_PLATFORM_ENV`). Blank
+   values are normalized to nil, and nil means the key is not sent to
+   the SDK at all (it reads `undefined`), so this one is never part of
+   the assistant tab's missing-config check. Only meaningful together
+   with `penpotXFrontSdk`."
+  (let [value (obj/get global "penpotXFrontPlatformEnv")]
+    (when (string? value)
+      (let [value (str/trim value)]
+        (when-not (str/blank? value)
+          value)))))
+
+(def x-front-prompts
+  "Optional recommended prompts handed to the host AI assistant SDK
+   init config as `prompts`. Configured via `penpotXFrontPrompts` in
+   resources/config.js (docker: `PENPOT_X_FRONT_PROMPTS`) — a single
+   `|` separated string, split further down by
+   `app.util.embed.assistant/parse-prompts`, so the raw trimmed string
+   is kept here. Blank values are normalized to nil, and nil means an
+   empty prompt list is sent (this one never makes the assistant tab
+   fail). Only meaningful together with `penpotXFrontSdk`."
+  (let [value (obj/get global "penpotXFrontPrompts")]
+    (when (string? value)
+      (let [value (str/trim value)]
+        (when-not (str/blank? value)
+          value)))))
+
+(def x-front-welcome-render
+  "Optional welcome content handed to the host AI assistant SDK init
+   config as `welcomeRender` (the welcome section shown at the top of a
+   new chat). The SDK accepts a string or a fn returning one; the
+   environment can only carry the string form, which is passed through
+   untouched (no parsing). Configured via `penpotXFrontWelcomeRender`
+   in resources/config.js (docker: `PENPOT_X_FRONT_WELCOME_RENDER`).
+   Blank values are normalized to nil, and nil means the key is not
+   sent to the SDK at all (it keeps its own default welcome), so this
+   one is never part of the assistant tab's missing-config check. Only
+   meaningful together with `penpotXFrontSdk`."
+  (let [value (obj/get global "penpotXFrontWelcomeRender")]
+    (when (string? value)
+      (let [value (str/trim value)]
+        (when-not (str/blank? value)
+          value)))))
+
 (defn parse-beginner-guide-videos
   "Turns `penpotBeginnerGuideVideos` into a {id url} map. Blank or non-string
    values are dropped so a missing URL falls through to the modal placeholder.

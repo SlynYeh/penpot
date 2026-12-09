@@ -7008,6 +7008,10 @@ msgstr "Text Transform"
 msgid "workspace.assets.ungroup"
 msgstr "Ungroup"
 
+#: src/app/main/ui/workspace.cljs:210
+msgid "workspace.banner.chrome-recommendation"
+msgstr "For a smoother experience, we recommend using Chrome (version 95 or later). 360 Browser may experience lag."
+
 #: src/app/main/ui/onboarding/beginner_guide.cljs:284
 msgid "workspace.beginner-guide.done"
 msgstr "Done"
@@ -7464,6 +7468,16 @@ msgstr "Power up your plan"
 msgid "workspace.header.menu.option.preferences"
 msgstr "Preferences"
 
+#: src/app/main/ui/workspace/main_menu.cljs:906
+msgid "workspace.header.menu.option.prototype-code"
+msgstr "Prototype to code"
+
+#: src/app/main/ui/workspace/main_menu.cljs:838
+msgid "workspace.header.menu.prototype-code.guide.body"
+msgstr ""
+"Click \"Prototype to code\" to learn how to turn prototype designs into "
+"code."
+
 #: src/app/main/ui/workspace/main_menu.cljs:830
 msgid "workspace.header.menu.option.view"
 msgstr "View"
@@ -7844,11 +7858,7 @@ msgstr "Click the + button to add interactions."
 
 #: src/app/main/ui/workspace/sidebar/options.cljs
 msgid "workspace.options.assistant"
-msgstr "AI Assistant"
-
-#: src/app/main/ui/workspace/sidebar/assistant.cljs
-msgid "workspace.options.assistant.error.handshake"
-msgstr "Could not reach the host page."
+msgstr "X.ai Proto"
 
 #: src/app/main/ui/workspace/sidebar/assistant.cljs
 msgid "workspace.options.assistant.error.params"
@@ -7859,8 +7869,36 @@ msgid "workspace.options.assistant.error.sdk"
 msgstr "Failed to load or initialize the assistant SDK."
 
 #: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history"
+msgstr "History"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.empty"
+msgstr "No conversations yet"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.error"
+msgstr "Failed to load the conversation history."
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.group.last-30-days"
+msgstr "Last 30 days"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.group.last-7-days"
+msgstr "Last 7 days"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.history.group.today"
+msgstr "Today"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
 msgid "workspace.options.assistant.loading"
-msgstr "Connecting the AI assistant…"
+msgstr "Connecting the X.ai Proto…"
+
+#: src/app/main/ui/workspace/sidebar/assistant.cljs
+msgid "workspace.options.assistant.new-session"
+msgstr "New chat"
 
 #: src/app/main/ui/workspace/sidebar/options/menus/blur.cljs
 #, unused

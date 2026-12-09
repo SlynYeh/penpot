@@ -131,11 +131,21 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
 (function () {
   // 以 iframe 方式嵌入第三方系统时的父窗口源, 形如 https://portal.example.com。
   // 用途: (1) 向父窗口发 postMessage「就绪」消息时的 targetOrigin;
-  //      (2) 校验父窗口回传凭据消息的 event.origin(精确匹配)。
-  // 留空则回退 "*", 即任何能触达本页面的窗口都可注入凭据, 生产环境务必配置。
-  // 注意: 需与父页面同源, 否则页面会因 nginx 的 X-Frame-Options: SAMEORIGIN 无法被嵌入。
+  //      (2) 校验父窗口回传凭据消息的 event.origin。
+  // 支持逗号分隔的多个 origin(逗号/空白皆可作分隔符), 单条为裸 origin
+  // (scheme://host[:port], 可带一个结尾 /)或 *.<domain> 通配子域:
+  // https://*.example.com 匹配 example.com 本身及其任意层级子域,
+  // scheme 与端口须一致。任意一条通配即以 "*" 为 postMessage 目标
+  // (targetOrigin 无法表达通配主机名); 凭据校验仍逐条进行(通配条目按裸域+子域匹配)。
+  // 特殊值 none(大小写不敏感)= 无条件跳过校验: 接受任意窗口的凭据,
+  // 仅作用于 postMessage 层, 不影响 nginx 的嵌入控制(X-Frame-Options/CSP)。
+  // 留空或全部条目非法则回退 "*", 即任何能触达本页面的窗口都可注入凭据
+  // (日志 warn 提示未配置), 生产环境务必配置。
+  // 注意: 跨源嵌入还需 nginx 放开嵌入控制(设 PENPOT_EMBED_PARENT_ORIGIN
+  // 生成 frame-ancestors, 或由外部 nginx 自管), 否则页面无法被嵌入。
   // Docker 部署: 可用环境变量 PENPOT_EMBED_PARENT_ORIGIN 覆盖
-  // (由 nginx-entrypoint.sh 追加赋值, 优先级更高; 设为 none 则清空)。
+  // (由 nginx-entrypoint.sh 逐条校验后追加赋值, 优先级更高;
+  // 非法条目丢弃并告警, 全部非法则保留此处默认值; 设为 none 则清空)。
   globalThis.penpotEmbedParentOrigin = "";
 })();
 
@@ -160,6 +170,41 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
   // (由 nginx-entrypoint.sh 校验后追加赋值, 优先级更高; 非法值保留默认并告警;
   // 设为 none 则清空)。
   globalThis.penpotXFrontSdk = "";
+})();
+
+(function () {
+  // AI 助手 SDK init 配置的三个必填字符串(fork 功能): appName / agentId /
+  // skillName, 由 X_Assistant.init 消费; skillName 同时作为 SDK 的
+  // defaultSkillName。下方另有三个可选值 penpotXFrontPlatformEnv /
+  // penpotXFrontPrompts / penpotXFrontWelcomeRender。
+  // 仅当 penpotXFrontSdk 非空且处于同源 iframe 嵌入态时才有
+  // 意义(助手 tab 还需宿主页面在同源 sessionStorage 写入 EBEE_USER_KEY 提供
+  // idToken)。留空(默认)等价未配置, 前端归一为 null 后助手 tab 会立即进入
+  // 配置缺失错误态(日志以 :missing-config 列出缺失项)。
+  // Docker 部署: 可用环境变量 PENPOT_X_FRONT_APP_NAME /
+  // PENPOT_X_FRONT_AGENT_ID / PENPOT_X_FRONT_SKILL_NAME 覆盖此默认值
+  // (由 nginx-entrypoint.sh 经 js_escape 转义后追加赋值, 优先级更高;
+  // 空串或纯空白等价未设, 不追加)。
+  globalThis.penpotXFrontAppName = "";
+  globalThis.penpotXFrontAgentId = "";
+  globalThis.penpotXFrontSkillName = "";
+  // 可选的平台环境, 作为 init 参数 xPlatformEnv 传给 SDK; 留空(默认)则该键
+  // 不传给 SDK(SDK 侧读到 undefined), 不影响助手 tab 启动。
+  // Docker 部署: 可用环境变量 PENPOT_X_FRONT_PLATFORM_ENV 配置(规则同上)。
+  globalThis.penpotXFrontPlatformEnv = "";
+  // 可选的推荐提示词列表, 作为 init 参数 prompts 传给 SDK; 一个半角 | 分隔的
+  // 字符串, 前端按 | 切分、每段去首尾空白、空白段忽略; 重复的提示词只保留
+  // 第一条(顺序不变)。留空(默认)传空数组, 不影响助手 tab 启动。
+  // 注意: 半角 | 一律是分隔符, 没有转义 — 它出现在哪, 提示词就从那里被切成
+  // 两条(不会报错); 需要竖线字符时请用全角 ｜。
+  // Docker 部署: 可用环境变量 PENPOT_X_FRONT_PROMPTS 配置(值需加引号)。
+  globalThis.penpotXFrontPrompts = "";
+  // 可选的欢迎语(新对话顶部的欢迎部分), 作为 init 参数 welcomeRender 传给 SDK;
+  // 值是欢迎内容字符串(一般是 HTML 片段), Penpot 原样透传、不解析。留空(默认)则
+  // 该键不传给 SDK(SDK 用自身默认欢迎语), 不影响助手 tab 启动。
+  // Docker 部署: 可用环境变量 PENPOT_X_FRONT_WELCOME_RENDER 配置(规则同上;
+  // compose 里取值须加引号, 多行标记建议用 |- 块标量)。
+  globalThis.penpotXFrontWelcomeRender = "";
 })();
 
 (function () {

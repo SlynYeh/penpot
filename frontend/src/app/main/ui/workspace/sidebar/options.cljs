@@ -12,17 +12,17 @@
    [app.common.files.helpers :as cfh]
    [app.common.geom.shapes :as gsh]
    [app.common.types.shape.layout :as ctl]
-   [app.config :as cf]
    [app.main.data.helpers :as dsh]
    [app.main.data.workspace :as udw]
    [app.main.data.workspace.common :as dwc]
+   [app.main.data.workspace.layout :as dwlt]
    [app.main.features :as features]
    [app.main.refs :as refs]
    [app.main.store :as st]
    [app.main.ui.context :as ctx]
    [app.main.ui.ds.layout.tab-switcher :refer [tab-switcher*]]
    [app.main.ui.inspect.right-sidebar :as hrs]
-   [app.main.ui.workspace.sidebar.assistant :refer [assistant-tab*]]
+   [app.main.ui.workspace.sidebar.assistant :as assistant :refer [assistant-tab*]]
    [app.main.ui.workspace.sidebar.options.drawing :as drawing]
    [app.main.ui.workspace.sidebar.options.menus.align :refer [align-options*]]
    [app.main.ui.workspace.sidebar.options.menus.bool :refer [bool-options*]]
@@ -40,8 +40,8 @@
    [app.main.ui.workspace.sidebar.options.shapes.rect :as rect]
    [app.main.ui.workspace.sidebar.options.shapes.svg-raw :as svg-raw]
    [app.main.ui.workspace.sidebar.options.shapes.text :as text]
-   [app.util.embed :as embed]
    [app.util.i18n :as i18n :refer [tr]]
+   [app.util.storage :as storage]
    [okulary.core :as l]
    [rumext.v2 :as mf]))
 
@@ -206,31 +206,44 @@
 
 (defn- assistant-tab-visible?
   []
-  (and (some? cf/x-front-sdk) (embed/embedded?)))
+  (dwlt/assistant-tab-visible?))
 
 (defn visible-options-tab-ids
   []
-  (cond-> ["design"]
+  (cond-> []
     (assistant-tab-visible?) (conj "assistant")
     prototype-tab-enabled? (conj "prototype")
+    :always (conj "design")
     :always (conj "inspect")))
 
 (defn effective-options-mode
   [mode]
-  (if (and (not prototype-tab-enabled?) (= mode :prototype))
+  (cond
+    (and (not prototype-tab-enabled?) (= mode :prototype))
     :design
-    mode))
+
+    ;; The assistant tab can be hidden (not embedded / no SDK); fall
+    ;; back to design so a stale :assistant mode never renders it.
+    (and (not (assistant-tab-visible?)) (= mode :assistant))
+    :design
+
+    :else mode))
 
 (defn- options-tabs
-  []
-  (cond-> [{:label (tr "workspace.options.design")
-            :id "design"}]
+  [new-badge-dismissed?]
+  (cond-> []
     (assistant-tab-visible?)
-    (conj {:label (tr "workspace.options.assistant")
-           :id "assistant"
-           ;; Referenced by file path instead of the sprite, so the icon can be
-           ;; replaced by overwriting resources/public/images/icons/assistant.svg.
-           :icon-url "images/icons/assistant.svg"})
+    (conj (cond-> {:label (tr "workspace.options.assistant")
+                   :id "assistant"
+                   ;; Referenced by file path instead of the sprite, so the icon can be
+                   ;; replaced by overwriting resources/public/images/icons/assistant.svg.
+                   :icon-url "images/icons/assistant.svg"}
+            (not new-badge-dismissed?)
+            (assoc :badge "NEW")))
+
+    :always
+    (conj {:label (tr "workspace.options.design")
+           :id "design"})
 
     prototype-tab-enabled?
     (conj {:label (tr "workspace.options.prototype")
@@ -263,16 +276,23 @@
           (sequence (keep (d/getf objects)) selected))
 
         effective-mode
-        (effective-options-mode options-mode)]
+        (effective-options-mode options-mode)
+
+        storage-data          (mf/deref storage/global)
+        new-badge-dismissed?  (true? (get storage-data assistant/new-badge-dismissed-key))]
 
     (mf/with-effect [options-mode]
       (when (and (not prototype-tab-enabled?)
                  (= options-mode :prototype))
+        (st/emit! (udw/set-options-mode :design)))
+
+      (when (and (not (assistant-tab-visible?))
+                 (= options-mode :assistant))
         (st/emit! (udw/set-options-mode :design))))
 
     [:div {:class (stl/css :tool-window)}
      (if (and (:can-edit permissions) (not render-context-lost?))
-       [:> tab-switcher* {:tabs (options-tabs)
+       [:> tab-switcher* {:tabs (options-tabs new-badge-dismissed?)
                           :on-change on-option-tab-change
                           :selected (name effective-mode)
                           :class (stl/css :options-tab-switcher)}

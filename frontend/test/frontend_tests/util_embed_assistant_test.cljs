@@ -434,6 +434,81 @@
         (recur)))
     (t/is (= assistant/id-token-max-attempts @checks))))
 
+;; --- start-restore-wait! --------------------------------------------------
+
+(t/deftest restore-wait-contract-anchors
+  (t/is (= 500 assistant/restore-poll-ms))
+  (t/is (= 10 assistant/restore-max-attempts)))
+
+(t/deftest restore-wait-fires-immediately-when-the-tool-is-there
+  (let [io      (fake-polling)
+        got     (atom nil)
+        cancel! (assistant/start-restore-wait!
+                 {:tools!     (fn [] :tool)
+                  :ready!     (fn [tool] (reset! got tool))
+                  :exhausted! (fn [] (throw (js/Error. "must not exhaust")))
+                  :schedule!  (:schedule! io)
+                  :cancel!    (:cancel! io)})]
+    (t/is (= :tool @got))
+    (t/is (empty? @(:scheduled io)) "no poll is scheduled after a hit")
+    (cancel!)))
+
+(t/deftest restore-wait-polls-until-the-tool-appears
+  (let [io      (fake-polling)
+        reads   (atom [nil :tool])
+        got     (atom nil)
+        cancel! (assistant/start-restore-wait!
+                 {:tools!     (fn [] (let [v (first @reads)] (swap! reads rest) v))
+                  :ready!     (fn [tool] (reset! got tool))
+                  :exhausted! (fn [] (throw (js/Error. "must not exhaust")))
+                  :schedule!  (:schedule! io)
+                  :cancel!    (:cancel! io)})]
+    (t/is (nil? @got))
+    (t/is (= 1 (count @(:scheduled io))) "the first miss schedules a retry")
+    (let [[tick-2 ms] (first @(:scheduled io))]
+      (t/is (= assistant/restore-poll-ms ms) "the retry polls at the contract interval")
+      (tick-2)
+      (t/is (= :tool @got))
+      (t/is (= 1 (count @(:scheduled io))) "no further poll after a hit"))
+    (cancel!)))
+
+(t/deftest restore-wait-exhausts-without-calling-ready
+  (let [io       (fake-polling)
+        checks   (atom 0)
+        worn-out (atom false)
+        opened   (atom false)
+        _        (assistant/start-restore-wait!
+                  {:tools!      (fn [] (swap! checks inc) nil)
+                   :ready!      (fn [_] (reset! opened true))
+                   :exhausted!  (fn [] (reset! worn-out true))
+                   :schedule!   (:schedule! io)
+                   :cancel!     (:cancel! io)
+                   :max-attempts 3})]
+    (loop []
+      (when (seq @(:scheduled io))
+        (let [[tick _] (last @(:scheduled io))]
+          (swap! (:scheduled io) pop)
+          (tick))
+        (recur)))
+    (t/is (true? @worn-out))
+    (t/is (false? @opened) "exhaustion never fires ready!")
+    (t/is (= 3 @checks) "exactly max-attempts checks, the last one only exhausts")))
+
+(t/deftest restore-wait-cancel-clears-the-pending-poll
+  (let [io      (fake-polling)
+        cancel! (assistant/start-restore-wait!
+                 {:tools!     (fn [] nil)
+                  :ready!     (fn [_] (throw (js/Error. "must not open")))
+                  :exhausted! (fn [] (throw (js/Error. "must not exhaust")))
+                  :schedule!  (:schedule! io)
+                  :cancel!    (:cancel! io)})]
+    (cancel!)
+    (cancel!)
+    (t/is (= 1 @(:cancelled io)) "the pending timer was cleared once")
+    (let [[tick _] (first @(:scheduled io))]
+      (tick)
+      (t/is (= 1 (count @(:scheduled io))) "a late tick cannot reschedule"))))
+
 (defn- recording-hooks
   "Wiring closures for build-init-config that record what the built
   config actually invokes: forward! produces the per-event callbacks,

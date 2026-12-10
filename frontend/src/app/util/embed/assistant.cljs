@@ -384,6 +384,40 @@
         (vreset! timer nil)
         (cancel! scheduled)))))
 
+(def restore-poll-ms
+  "Delay between two changeSessionId tool availability checks while
+  waiting for the host SDK to expose its tools after render. Contract
+  anchor: unit tested."
+  500)
+
+(def restore-max-attempts
+  "Total number of tool availability CHECKS (the first one immediate),
+  not retries: 10 checks / 9 intervals / ~4.5s before the restore
+  gives up (the cache is kept, the tab starts a fresh session and the
+  next tab entry retries). Contract anchor: unit tested."
+  10)
+
+(defn start-restore-wait!
+  "Polls `tools!` — expected to return the SDK changeSessionId tool or
+  nil — and calls `ready!` with the first non-nil value; when the
+  max-attempts-th CHECK still yields nothing, calls `exhausted!`
+  without scheduling again. The same poll driver as
+  start-token-wait!, with the restore cadence defaults
+  (restore-poll-ms / restore-max-attempts). Everything is injectable;
+  returns a cancel fn (idempotent)."
+  [{:keys [tools! ready! exhausted! schedule! cancel! max-attempts poll-ms]
+    :or {max-attempts restore-max-attempts
+         poll-ms      restore-poll-ms
+         cancel!      (constantly nil)}}]
+  (start-token-wait!
+   {:read!       tools!
+    :ready!      ready!
+    :exhausted!  exhausted!
+    :schedule!   schedule!
+    :cancel!     cancel!
+    :max-attempts max-attempts
+    :poll-ms      poll-ms}))
+
 ;; -------------------------------------------------------------------------
 ;; v2/v3: session memory (localStorage) and history list formatting.
 ;; Pure key building / parsing lives here so the exact contracts stay

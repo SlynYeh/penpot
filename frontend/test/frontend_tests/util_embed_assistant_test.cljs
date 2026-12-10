@@ -817,14 +817,14 @@
 (t/deftest saved-session-id-nil-storage-is-a-no-op
   (t/is (nil? (assistant/load-saved-session-id "p" "f" nil)))
   (t/is (nil? (assistant/save-session-id! "p" "f" "s" {:storage nil})))
-  (t/is (nil? (assistant/touch-session-id! "p" "f" nil)))
+  (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage nil})))
   (t/is (nil? (assistant/clear-saved-session-id! "p" "f" nil))))
 
 (t/deftest saved-session-id-throwing-storage-is-contained
   (let [storage (fake-local-storage :throwing true)]
     (t/is (nil? (assistant/load-saved-session-id "p" "f" storage)))
     (t/is (nil? (assistant/save-session-id! "p" "f" "s" {:storage storage})))
-    (t/is (nil? (assistant/touch-session-id! "p" "f" storage)))
+    (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage storage})))
     (t/is (nil? (assistant/clear-saved-session-id! "p" "f" storage)))))
 
 (t/deftest save-session-id-writes-the-json-format
@@ -885,6 +885,14 @@
       (assistant/touch-session-id! "p1" "f1" {:storage storage})
       (assistant/touch-session-id! "p1" "missing" {:storage storage})
       (t/is (= before (vec (js/Object.keys storage)))))))
+
+(t/deftest touch-session-id-throwing-storage-is-contained
+  (let [calls   (atom 0)
+        storage #js {"getItem"    (fn [_] (swap! calls inc) (throw (js/Error. "boom")))
+                     "setItem"    (fn [_ _] (throw (js/Error. "boom")))
+                     "removeItem" (fn [_] (throw (js/Error. "boom")))}]
+    (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage storage})))
+    (t/is (pos? @calls) "the throwing storage was actually reached")))
 
 ;; --- parse-stored-entry / sanitize-max-files ------------------------------
 

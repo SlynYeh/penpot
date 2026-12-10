@@ -514,7 +514,7 @@ update_x_front_session_cache_max_files() {
   fi
   local re='^[1-9][0-9]{0,5}$';
   if [[ ! "$raw" =~ $re ]]; then
-    printf 'nginx-entrypoint: PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES must be a positive integer (got %q); keeping the js/config.js default\n' "$raw" >&2;
+    printf 'nginx-entrypoint: PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES must be a positive integer of at most six digits (got %q); keeping the js/config.js default\n' "$raw" >&2;
     return;
   fi
   printf 'globalThis.penpotXFrontSessionCacheMaxFiles = %s;\n' "$raw" >> "$1";

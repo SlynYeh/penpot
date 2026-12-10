@@ -108,13 +108,64 @@
            [:span {:class (stl/css :shortcut-key)
                    :key (str "zoom-selected-" sc)} sc])]]]]]))
 
+(mf/defc comments-button*
+  {::mf/private true}
+  [{:keys [file-id]}]
+  (let [threads-map       (mf/deref refs/comment-threads)
+        selected-drawtool (mf/deref refs/selected-drawing-tool)
+        selected?         (= selected-drawtool :comments)
+        label             (tr "workspace.toolbar.comments" (sc/get-tooltip :add-comment))
+
+        has-unread-comments?
+        (mf/with-memo [threads-map file-id]
+          (->> (vals threads-map)
+               (some #(and (= (:file-id %) file-id)
+                           (pos? (:count-unread-comments %))))
+               (boolean)))
+
+        toggle-comments
+        (mf/use-fn
+         (mf/deps selected?)
+         (fn []
+           (if selected?
+             (st/emit! (dwc/clear-drawing))
+             (st/emit! :interrupt
+                       (dw/clear-edition-mode)
+                       (-> (dw/remove-layout-flag :document-history)
+                           (vary-meta assoc ::ev/origin "workspace-header"))
+                       (dw/select-for-drawing :comments)))))]
+    [:button {:type "button"
+              :title label
+              :aria-label label
+              :aria-pressed selected?
+              :class (stl/css-case :comments-btn true :selected selected?)
+              :on-click toggle-comments
+              :data-tool "comments"
+              :style {:position "relative"}}
+     deprecated-icon/comments
+     (when ^boolean has-unread-comments?
+       [:div {:class (stl/css :unread)}])]))
+
+(mf/defc fullscreen-button*
+  {::mf/private true}
+  [{:keys [exit]}]
+  [:button {:type "button"
+            :class (stl/css-case :comments-btn true :fullscreen-button true :exit-fullscreen exit)
+            :title (sc/get-tooltip :hide-ui)
+            :on-click (get-in sc/shortcuts [:hide-ui :fn])}
+   (if exit (tr "workspace.header.exit-fullscreen") (tr "viewer.header.fullscreen"))])
+
+(mf/defc fullscreen-controls*
+  [{:keys [file-id]}]
+  [:div {:class (stl/css :fullscreen-controls)}
+   [:> comments-button* {:file-id file-id}]
+   [:> fullscreen-button* {:exit true}]])
+
 ;; --- Header Component
 
 (mf/defc right-header*
   [{:keys [file-id layout page-id]}]
-  (let [threads-map       (mf/deref refs/comment-threads)
-
-        zoom              (mf/deref refs/selected-zoom)
+  (let [zoom              (mf/deref refs/selected-zoom)
         read-only?        (mf/use-ctx ctx/workspace-read-only?)
         selected-drawtool (mf/deref refs/selected-drawing-tool)
 
@@ -132,13 +183,6 @@
         team              (mf/deref refs/team)
         permissions       (get team :permissions)
 
-        has-unread-comments?
-        (mf/with-memo [threads-map file-id]
-          (->> (vals threads-map)
-               (some #(and (= (:file-id %) file-id)
-                           (pos? (:count-unread-comments %))))
-               (boolean)))
-
         display-share-button?
         (and (not (:is-default team))
              (or (:is-admin permissions)
@@ -152,24 +196,6 @@
                          :file-id file-id
                          :section "interactions"}]
              (st/emit! (dcm/go-to-viewer params)))))
-
-        active-comments
-        (mf/use-fn
-         (mf/deps layout)
-         (fn []
-           (st/emit! :interrupt
-                     (dw/clear-edition-mode)
-                     (-> (dw/remove-layout-flag :document-history)
-                         (vary-meta assoc ::ev/origin "workspace-header"))
-                     (dw/select-for-drawing :comments))))
-
-        toggle-comments
-        (mf/use-fn
-         (mf/deps selected-drawtool)
-         (fn [_]
-           (if (= selected-drawtool :comments)
-             (st/emit! (dwc/clear-drawing))
-             (active-comments))))
 
         toggle-history
         (mf/use-fn
@@ -211,16 +237,7 @@
         :on-zoom-selected on-zoom-selected}]]
 
      [:div {:class (stl/css :comments-section)}
-      [:button {:title (tr "workspace.toolbar.comments" (sc/get-tooltip :add-comment))
-                :aria-label (tr "workspace.toolbar.comments" (sc/get-tooltip :add-comment))
-                :class (stl/css-case :comments-btn true
-                                     :selected (= selected-drawtool :comments))
-                :on-click toggle-comments
-                :data-tool "comments"
-                :style {:position "relative"}}
-       deprecated-icon/comments
-       (when ^boolean has-unread-comments?
-         [:div {:class (stl/css :unread)}])]]
+      [:> comments-button* {:file-id file-id}]]
 
      (when-not ^boolean read-only?
        [:div {:class (stl/css :history-section)}
@@ -232,5 +249,5 @@
           :on-click toggle-history}
          deprecated-icon/history]])
 
-    ]))
+     [:> fullscreen-button* {}]]))
 

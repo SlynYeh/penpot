@@ -8,6 +8,7 @@
   (:require-macros [app.main.style :as stl])
   (:require
    [app.common.data.macros :as dm]
+   [app.main.constants :refer [right-sidebar-default-width]]
    [app.main.data.common :as dcm]
    [app.main.data.helpers :as dsh]
    [app.main.data.persistence :as dps]
@@ -25,6 +26,7 @@
    [app.main.ui.modal :refer [modal-container*]]
    [app.main.ui.onboarding.beginner-guide :as beginner-guide]
    [app.main.ui.workspace.colorpicker]
+   [app.main.ui.workspace.comments :refer [comments-sidebar*]]
    [app.main.ui.workspace.context-menu :refer [context-menu*]]
    [app.main.ui.workspace.coordinates :as coordinates]
    [app.main.ui.workspace.keymap-panel :refer [keymap-panel*]]
@@ -32,6 +34,7 @@
    [app.main.ui.workspace.nudge]
    [app.main.ui.workspace.palette :refer [palette*]]
    [app.main.ui.workspace.plugins]
+   [app.main.ui.workspace.right-header :refer [fullscreen-controls*]]
    [app.main.ui.workspace.sidebar :refer [sidebar*]]
    [app.main.ui.workspace.sidebar.history :refer [history-toolbox*]]
    [app.main.ui.workspace.tokens.export]
@@ -122,7 +125,15 @@
          :layout layout
          :palete-size
          (when (and (or colorpalette? textpalette?) (not hide-ui?))
-           @palete-size)}]]]
+           @palete-size)}]
+
+       (when hide-ui?
+         [:*
+          [:> fullscreen-controls* {:file-id (:id file)}]
+          (when (= :comments (:tool drawing))
+            [:aside {:class (stl/css :fullscreen-comments)
+                     :style {:width right-sidebar-default-width}}
+             [:> comments-sidebar* {}]])])]]
 
      (when-not hide-ui?
        [:> sidebar* {:layout layout

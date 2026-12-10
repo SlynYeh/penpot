@@ -679,12 +679,12 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 (t/deftest restore-wait-exhausts-without-calling-ready
   (let [io       (fake-polling)
         checks   (atom 0)
-        worn-out (atom false)
+        worn-out (atom 0)
         opened   (atom false)
         _        (assistant/start-restore-wait!
                   {:tools!      (fn [] (swap! checks inc) nil)
                    :ready!      (fn [_] (reset! opened true))
-                   :exhausted!  (fn [] (reset! worn-out true))
+                   :exhausted!  (fn [] (swap! worn-out inc))
                    :schedule!   (:schedule! io)
                    :cancel!     (:cancel! io)
                    :max-attempts 3})]
@@ -694,24 +694,47 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
           (swap! (:scheduled io) pop)
           (tick))
         (recur)))
-    (t/is (true? @worn-out))
+    (t/is (= 1 @worn-out) "exhausted! fires exactly once")
     (t/is (false? @opened) "exhaustion never fires ready!")
     (t/is (= 3 @checks) "exactly max-attempts checks, the last one only exhausts")))
 
+(t/deftest restore-wait-default-budget-matches-the-contract-anchor
+  (let [io       (fake-polling)
+        checks   (atom 0)
+        worn-out (atom 0)
+        _        (assistant/start-restore-wait!
+                  {:tools!     (fn [] (swap! checks inc) nil)
+                   :ready!     (fn [_] nil)
+                   :exhausted! (fn [] (swap! worn-out inc))
+                   :schedule!  (:schedule! io)
+                   :cancel!    (:cancel! io)})]
+    (loop []
+      (when (seq @(:scheduled io))
+        (let [[tick _] (last @(:scheduled io))]
+          (swap! (:scheduled io) pop)
+          (tick))
+        (recur)))
+    (t/is (= assistant/restore-max-attempts @checks))
+    (t/is (= 1 @worn-out) "exhausted! fires exactly once")))
+
 (t/deftest restore-wait-cancel-clears-the-pending-poll
   (let [io      (fake-polling)
+        late    (atom false)
+        opened  (atom 0)
         cancel! (assistant/start-restore-wait!
-                 {:tools!     (fn [] nil)
-                  :ready!     (fn [_] (throw (js/Error. "must not open")))
-                  :exhausted! (fn [] (throw (js/Error. "must not exhaust")))
+                 {:tools!     (fn [] (when @late :tool))
+                  :ready!     (fn [_] (swap! opened inc))
+                  :exhausted! (fn [] nil)
                   :schedule!  (:schedule! io)
                   :cancel!    (:cancel! io)})]
     (cancel!)
     (cancel!)
     (t/is (= 1 @(:cancelled io)) "the pending timer was cleared once")
+    (reset! late true)
     (let [[tick _] (first @(:scheduled io))]
-      (tick)
-      (t/is (= 1 (count @(:scheduled io))) "a late tick cannot reschedule"))))
+      (tick))
+    (t/is (= 0 @opened) "a late hit after cancel never fires ready!")
+    (t/is (= 1 (count @(:scheduled io))) "a late tick cannot reschedule")))
 
 ```
 
@@ -744,8 +767,9 @@ Expected: FAIL/ERROR——`restore-poll-ms`、`restore-max-attempts`、`start-re
   max-attempts-th CHECK still yields nothing, calls `exhausted!`
   without scheduling again. The same poll driver as
   start-token-wait!, with the restore cadence defaults
-  (restore-poll-ms / restore-max-attempts). Everything is injectable;
-  returns a cancel fn (idempotent)."
+  (restore-poll-ms / restore-max-attempts). `schedule!` must be
+  provided; everything else is injectable. Returns a cancel fn
+  (idempotent)."
   [{:keys [tools! ready! exhausted! schedule! cancel! max-attempts poll-ms]
     :or {max-attempts restore-max-attempts
          poll-ms      restore-poll-ms

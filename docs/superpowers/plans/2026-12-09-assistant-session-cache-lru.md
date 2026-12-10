@@ -505,18 +505,20 @@ Expected: FAIL/ERROR——`select-evict-keys`、`collect-entries` 未知 var；`
 ```clojure
 (defn select-evict-keys
   "Given a vector of `{:key k :ts t}` entries, returns the keys to
-  delete so at most `max-files` survive: entries sorted by ts
-  ascending, the overflow beyond the first `max-files` goes. Equal
+  delete so at most `max-files` survive: the NEWEST entries (highest
+  ts) are kept and the oldest overflow beyond them goes. Equal
   timestamps keep their input order (the index travels along as an
   explicit tiebreak, so the result never depends on the sort
   stability of the engine). `max-files` is assumed sanitized.
   Public so the selection contract stays unit-testable."
   [entries max-files]
-  (->> entries
-       (map-indexed (fn [i entry] (assoc entry :ord i)))
-       (sort-by (juxt :ts :ord))
-       (drop max-files)
-       (mapv :key)))
+  (let [sorted (->> entries
+                    (map-indexed (fn [i entry] (assoc entry :ord i)))
+                    (sort-by (juxt :ts :ord)))
+        overflow (- (count sorted) max-files)]
+    (if (pos? overflow)
+      (mapv :key (take overflow sorted))
+      [])))
 
 (defn collect-entries
   "Enumerates the storage keys starting with `prefix` and parses each

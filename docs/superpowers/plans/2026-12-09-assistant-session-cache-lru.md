@@ -43,7 +43,7 @@ docker exec penpot-devenv-ws0-main bash -lc 'cd /home/penpot/penpot/frontend && 
 ### Task 1: `parse-stored-entry` + `sanitize-max-files` + `default-max-files`（纯函数）
 
 **Files:**
-- Modify: `frontend/src/app/util/embed/assistant.cljs`（在 `clear-saved-session-id!` 之后、`;; ------… v2: host SDK tools surface extraction` 分隔注释之前插入）
+- Modify: `frontend/src/app/util/embed/assistant.cljs`（插在 `resolve-session-storage` 之后、`load-saved-session-id` 之前——helpers 必须先于调用者）
 - Test: `frontend/test/frontend_tests/util_embed_assistant_test.cljs`（在 `saved-session-id-throwing-storage-is-contained` deftest 之后、`(t/deftest parse-sdk-timestamp-units` 之前插入）
 
 - [ ] **Step 1: 写失败测试**
@@ -102,14 +102,14 @@ Expected: FAIL/ERROR——`parse-stored-entry`、`sanitize-max-files` 为未知 
 
 - [ ] **Step 3: 最小实现**
 
-在 `app/util/embed/assistant.cljs` 中，插在 `load-saved-session-id` 定义**之前**（helpers 必须先于调用者，否则 clj-kondo 报前向引用——Task 2 审查修订后的最终位置）：
+在 `app/util/embed/assistant.cljs` 中，插在 `load-saved-session-id` 定义**之前**（helpers 必须先于调用者，否则 clj-kondo 报前向引用——即紧随 `resolve-session-storage` 之后）：
 
 ```
-;; -------------------------------------------------------------------------
-;; v2: host SDK tools surface extraction. Lives here (not in the UI
+(defn load-saved-session-id
+  "Returns the remembered session id for the (profile, file) pair, or
 ```
 
-在该注释块前插入：
+在该定义前插入：
 
 ```clojure
 (def default-max-files
@@ -479,6 +479,17 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
     (assistant/save-session-id! "p1" "new" "s-new" {:max-files 1 :storage storage})
     (t/is (= "s-p2" (assistant/load-saved-session-id "p2" "keep" storage))
           "another profile's entry is never evicted")))
+
+;; Task 2 复审遗留：touch 的两步 IO 中，写失败（quota 类）也必须被容住
+;; （现有容错测试都在 getItem 就抛，从未到达 setItem；此测试当前即为绿，
+;; 是防回归的契约钉死，不是 RED 驱动）
+(t/deftest touch-session-id-contains-a-failing-write
+  (let [calls   (atom 0)
+        storage #js {"getItem"    (fn [_] (js/JSON.stringify #js {"sid" "s1" "ts" 1}))
+                     "setItem"    (fn [_ _] (swap! calls inc) (throw (js/Error. "boom")))
+                     "removeItem" (fn [_] nil)}]
+    (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage storage})))
+    (t/is (= 1 @calls) "the write was attempted and its failure contained")))
 
 ```
 

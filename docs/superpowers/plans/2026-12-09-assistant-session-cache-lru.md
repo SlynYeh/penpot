@@ -1238,10 +1238,12 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
   补充）、compose、以及 `docs/UI/agent-intergration-v2-postMessage-event.md` 的 env
   清单行（标注「Penpot 内部，不传 SDK」；`agent-intergration.md` 无清单表格，按指示
   跳过）——重跑本任务时勿按原 `git add` 列表漏掉前两者。
-- 质量审查折入（`:bug: Align the cache-knob warning …`）：告警措辞对齐兄弟函数
-  （"keeping the js/config.js default"，不再硬编码 20）、`%q` 显示原值、注释改为
-  "silently change the cap"（前端从不禁用，只会回退）、dev 侧 `frontend/resources/
-  config.js` 注释补截断说明（手术式分 hunk 提交，用户脏块不入）。
+- 质量审查折入——**实际随 `cad01e01af` 落地**（协调方文档提交与 implementer 的
+  手术式暂存撞车，内容逐字正确、用户脏块未入，按不 amend 规则保留原主题）：
+  告警措辞对齐兄弟函数（"keeping the js/config.js default"，不再硬编码 20）、
+  `%q` 显示原值、注释改为 "silently change the cap"（前端从不禁用，只会回退）、
+  dev 侧 `frontend/resources/config.js` 注释补截断说明。流程教训：implementer
+  dispatch 期间协调方不得触碰 git index。
 - 复审实测：93 个对抗值 × 4 运行时（含 Alpine musl 生产底座）+ 真实镜像全量
   entrypoint 运行，注入面气密；`30.5` 等小数被 strict 校验拒绝。
 - 手验遗留：真实镜像 build + compose 配 30 的浏览器端验证待用户执行。

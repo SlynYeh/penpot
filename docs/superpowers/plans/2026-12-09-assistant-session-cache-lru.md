@@ -659,7 +659,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 (t/deftest restore-wait-polls-until-the-tool-appears
   (let [io      (fake-polling)
-        reads   (atom [nil nil :tool])
+        reads   (atom [nil :tool])
         got     (atom nil)
         cancel! (assistant/start-restore-wait!
                  {:tools!     (fn [] (let [v (first @reads)] (swap! reads rest) v))

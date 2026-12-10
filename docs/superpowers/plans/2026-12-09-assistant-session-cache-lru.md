@@ -102,7 +102,7 @@ Expected: FAIL/ERROR——`parse-stored-entry`、`sanitize-max-files` 为未知 
 
 - [ ] **Step 3: 最小实现**
 
-在 `app/util/embed/assistant.cljs` 中，以如下注释行为锚点（保留它，新代码插在它前面）：
+在 `app/util/embed/assistant.cljs` 中，插在 `load-saved-session-id` 定义**之前**（helpers 必须先于调用者，否则 clj-kondo 报前向引用——Task 2 审查修订后的最终位置）：
 
 ```
 ;; -------------------------------------------------------------------------
@@ -489,7 +489,7 @@ Expected: FAIL/ERROR——`select-evict-keys`、`collect-entries` 未知 var；`
 
 - [ ] **Step 3: 实现**
 
-**3a.** 在 Task 1 的 `parse-stored-entry` 之后追加：
+**3a.** 在 `encode-stored-entry` / `save-session-id!` 定义**之前**插入（`evict-overflow!` 被 save 调用，必须先于调用者，同 clj-kondo 前向引用规则；Task 2 审查修订后的最终位置）：
 
 ```clojure
 (defn select-evict-keys
@@ -1148,7 +1148,7 @@ docker exec penpot-devenv-ws0-main bash -lc 'cd /home/penpot/penpot && ./scripts
 docker exec penpot-devenv-ws0-main bash -lc 'cd /home/penpot/penpot/frontend && pnpm run check-fmt:clj 2>&1 | tee /tmp/assistant-fmt.log'
 ```
 
-Expected: lint 无 error；check-fmt 无 diff。若 fmt 报 diff：
+Expected: lint 无**新增** error（本 fork 基线为 `workspace.cljs` 的 3 个预存错误）；check-fmt 无 diff。若 fmt 报 diff：
 
 ```bash
 docker exec penpot-devenv-ws0-main bash -lc 'cd /home/penpot/penpot/frontend && pnpm run fmt'
@@ -1170,4 +1170,4 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 1. 恢复竞态修复：文档 A 打开助手 → 对话 → 离开 tab 重进 → 恢复上次会话（DevTools 断点确认 `changeSessionId` 此时有值；也可看 console 的 restore 日志）。
 2. LRU：同一文档反复新会话不增键；第 21 个文档触发保存后，时间戳最旧的键被删。
 3. 配置：compose 设 `PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES: "30"` 生效；设 `0`/`abc` 容器日志出现 entrypoint 告警并回退 20。
-4. 旧缓存兼容：升级前已有缓存的文档，升级后首次进入仍能恢复一次（ts=0 旧条目，后续保存转 JSON）。
+4. 旧缓存兼容：升级前已有缓存的文档，升级后首次**成功恢复**时由 touch 原地转为 JSON（不等下次保存；恢复失败被清则自然丢弃）。

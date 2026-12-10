@@ -829,7 +829,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
    the bound again downstream. Only meaningful together with
    `penpotXFrontSdk`."
   (let [parsed (d/parse-integer (obj/get global "penpotXFrontSessionCacheMaxFiles") 20)]
-    (if (and (int? parsed) (pos? parsed))
+    (if (pos-int? parsed)
       parsed
       20)))
 
@@ -1054,6 +1054,18 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 （touch 在 Step 3 已带默认 storage，不需要 max-files；`on-new-session!` 只清缓存，不动；`cf` 该 ns 已 require。）
 
+- [ ] **Step 5b: ride-along——config 默认值钉死测试（Task 5 审查补充）**
+
+`app.config` 在测试图内可加载且测试不设 `penpotXFront*` 全局，def 是常量；字面量 20 现存三处（config.cljs ×2、util 的 default-max-files），用一个断言防漂移。在 `frontend_tests/util_embed_assistant_test.cljs` 的 ns form `:require` 里给 `[app.config :as cf]` 补个别名（保持字母序），并在文件末尾（或 LRU 段落末）加：
+
+```clojure
+;; The config knob's default must never drift from the util layer's
+;; contract anchor: three literals (config.cljs x2, default-max-files)
+;; are pinned by this one line.
+(t/deftest config-default-matches-the-contract-anchor
+  (t/is (= assistant/default-max-files cf/x-front-session-cache-max-files)))
+```
+
 - [ ] **Step 6: 静态验证 + 括号安全**
 
 ```bash
@@ -1087,6 +1099,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 **Files:**
 - Modify: `docker/images/files/nginx-entrypoint.sh`（`update_x_front_init_config` 函数之后加新函数；调用列表 `update_x_front_init_config …` 行之后加调用）
+- Modify: `docker/images/files/config.js`（Task 5 审查补充：镜像内运维侧 config.js 的 x-front 注释块——此前三轮 knob 均双 config.js 同步，本文件不可漏；按本文件惯例带显式默认行 20）
 - Modify: `docker/images/docker-compose.yaml`（x-front 注释块末尾、`PENPOT_X_FRONT_WELCOME_RENDER` 示例行之后）
 
 - [ ] **Step 1: entrypoint 新函数**
@@ -1130,6 +1143,20 @@ update_x_front_init_config /var/www/app/js/config.js
 update_x_front_sdk /var/www/app/js/config.js
 update_x_front_init_config /var/www/app/js/config.js
 update_x_front_session_cache_max_files /var/www/app/js/config.js
+```
+
+- [ ] **Step 2b: `docker/images/files/config.js` 运维侧注释块（Task 5 审查补充）**
+
+在 `globalThis.penpotXFrontWelcomeRender = "";` 行（约 :207）之后、该 IIFE 的 `})();` 之前插入（本文件惯例带显式默认行；「小数截断」为 Task 5 审查裁决的措辞）：
+
+```js
+  // 可选的助手会话缓存上限: 每个 profile 记忆最近 N 个文档的最后会话(LRU,
+  // 超限淘汰最旧; 时间按最近保存/恢复计, 假设时钟单调)。默认 20; 直接编辑
+  // 本文件时小数会被截断取整, 非正整数/无法解析回退 20。Docker 部署: 可用
+  // 环境变量 PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES 配置(必须是正整数,
+  // 由 nginx-entrypoint.sh 校验后追加赋值, 优先级更高; 非法值告警并保留
+  // 此处默认)。
+  globalThis.penpotXFrontSessionCacheMaxFiles = 20;
 ```
 
 - [ ] **Step 3: docker-compose.yaml 注释示例**

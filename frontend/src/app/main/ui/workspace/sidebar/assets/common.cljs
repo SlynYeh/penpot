@@ -470,18 +470,20 @@
         local-component?    (= library-id current-file-id)
         component           (find-component shape false)
         lacks-annotation?   (nil? (:annotation component))
-        is-dangling?        (nil? component)
+        ;; HIDDEN(update-main): used only by the hidden "Update main component" predicate
+        ;; is-dangling?        (nil? component)
 
         ;; HIDDEN(show-main): "Show main component" entry disabled, kept commented for restore
         ;; can-show-component? (and (not multi)
         ;;                          (not main-instance?)
         ;;                          (not is-dangling?))
 
-        can-update-main?    (and (not multi)
-                                 (not is-dangling?)
-                                 (and (not main-instance?)
-                                      (not (ctn/has-any-copy-parent? objects shape))
-                                      (cfh/component-touched? objects (:id shape))))
+        ;; HIDDEN(update-main): "Update main component" entry disabled, kept commented for restore
+        ;; can-update-main?    (and (not multi)
+        ;;                          (not is-dangling?)
+        ;;                          (and (not main-instance?)
+        ;;                               (not (ctn/has-any-copy-parent? objects shape))
+        ;;                               (cfh/component-touched? objects (:id shape))))
 
         can-detach? (and (seq copies)
                          (every? #(not (ctn/has-any-copy-parent? objects %)) copies))
@@ -511,25 +513,27 @@
         do-reset-component
         #(st/emit! (dwl/reset-components (map :id touched-not-dangling)))
 
-        do-update-component-sync
-        #(st/emit! (dwl/update-component-sync shape-id library-id))
+        ;; HIDDEN(update-main): handlers reachable only from the hidden "Update main component"
+        ;; entry, kept commented for restore
+        ;; do-update-component-sync
+        ;; #(st/emit! (dwl/update-component-sync shape-id library-id))
 
-        do-update-remote-component
-        (fn []
-          (st/emit! (modal/show
-                     {:type :confirm
-                      :message ""
-                      :title (tr "modals.update-remote-component.message")
-                      :hint (tr "modals.update-remote-component.hint")
-                      :cancel-label (tr "modals.update-remote-component.cancel")
-                      :accept-label (tr "modals.update-remote-component.accept")
-                      :accept-style :primary
-                      :on-accept do-update-component-sync})))
+        ;; do-update-remote-component
+        ;; (fn []
+        ;;   (st/emit! (modal/show
+        ;;              {:type :confirm
+        ;;               :message ""
+        ;;               :title (tr "modals.update-remote-component.message")
+        ;;               :hint (tr "modals.update-remote-component.hint")
+        ;;               :cancel-label (tr "modals.update-remote-component.cancel")
+        ;;               :accept-label (tr "modals.update-remote-component.accept")
+        ;;               :accept-style :primary
+        ;;               :on-accept do-update-component-sync})))
 
-        do-update-component
-        #(if local-component?
-           (do-update-component-sync)
-           (do-update-remote-component))
+        ;; do-update-component
+        ;; #(if local-component?
+        ;;    (do-update-component-sync)
+        ;;    (do-update-remote-component))
 
         do-show-in-assets
         (let [component-id (if variant-container?
@@ -610,9 +614,11 @@
                       #_(when can-show-component?
                           {:title (tr "workspace.shape.menu.show-main")
                            :action do-show-component})
-                      (when can-update-main?
-                        {:title (tr "workspace.shape.menu.update-main")
-                         :action do-update-component})
+                      ;; HIDDEN(update-main): hide "Update main component" menu entry (workspace
+                      ;; context menu and Design tab component menu), kept commented for restore
+                      #_(when can-update-main?
+                          {:title (tr "workspace.shape.menu.update-main")
+                           :action do-update-component})
                       (when (and (or (not multi) same-variant?) main-instance?)
                         {:title (tr "workspace.shape.menu.add-variant")
                          :shortcut :create-component-variant

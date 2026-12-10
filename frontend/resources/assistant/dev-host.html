@@ -138,6 +138,33 @@
       .origin-hint code {
         font-family: ui-monospace, monospace;
       }
+      .sel-actions {
+        display: flex;
+        gap: 6px;
+        flex-wrap: wrap;
+      }
+      .sel-ids {
+        margin: 0;
+        padding: 4px 6px;
+        background: #f4f4f5;
+        border-radius: 5px;
+        font-family: ui-monospace, monospace;
+        font-size: 11px;
+        white-space: pre-wrap;
+        word-break: break-all;
+        max-height: 90px;
+        overflow: auto;
+      }
+      #shape-select {
+        flex: 1;
+        min-width: 0;
+        font: inherit;
+        font-family: ui-monospace, monospace;
+        padding: 3px;
+        border: 1px solid #d4d4d8;
+        border-radius: 5px;
+        background: #fff;
+      }
       .log-head {
         display: flex;
         align-items: center;
@@ -249,6 +276,35 @@
             />
           </label>
         </fieldset>
+        <fieldset>
+          <legend>选区模拟（mock SDK 测试钩子）</legend>
+          <label>
+            <span>图层列表</span>
+            <select
+              id="shape-select"
+              multiple
+              size="8"
+              aria-label="图层列表（可多选）"
+            ></select>
+          </label>
+          <div class="sel-actions">
+            <button id="shapes-refresh" type="button">刷新图层列表</button>
+            <button id="shapes-select" type="button">选中勾选图层</button>
+            <button id="shapes-demo-multi" type="button">多选演示</button>
+            <button id="shapes-clear" type="button">取消选中</button>
+          </div>
+          <p class="origin-hint">当前选中 id：</p>
+          <pre id="shape-selection" class="sel-ids">(无)</pre>
+          <p id="shape-status" class="origin-hint"></p>
+          <p class="origin-hint">
+            测试钩子 <code>window.__penpotAssistantTest</code> 仅在 Penpot 的
+            AI 助手 tab 打开、且 <code>x-front-sdk</code> 指向
+            mock-assistant-sdk.js 时存在；iframe 指向其它源时受同源限制无法访问
+            （上方状态行会提示，不影响本页其它功能）。同源判定与上方
+            sessionStorage 提示一致：本页与 iframe 同 scheme/host/port
+            才可共享。
+          </p>
+        </fieldset>
         <div class="log-head">
           <span>Child &rarr; parent events</span>
           <button id="clear-log" type="button">Clear</button>
@@ -275,6 +331,9 @@
         var credPrompt = document.getElementById("cred-prompt");
         var ebeeSim = document.getElementById("ebee-sim");
         var ebeeToken = document.getElementById("ebee-token");
+        var shapeSelect = document.getElementById("shape-select");
+        var shapeSelectionEl = document.getElementById("shape-selection");
+        var shapeStatusEl = document.getElementById("shape-status");
 
         document.getElementById("host-origin").textContent =
           window.location.origin;
@@ -474,6 +533,190 @@
           // any more: the init values come from the environment config
           // (appName/agentId/skillName) and EBEE_USER_KEY (idToken).
         });
+
+        // ---- selection mock (window.__penpotAssistantTest) -----------
+        //
+        // The hook only exists while Penpot's AI assistant tab is
+        // mounted AND Penpot is configured with the mock SDK
+        // (x-front-sdk ending in mock-assistant-sdk.js). A cross-origin
+        // iframe makes it unreachable (same-origin restriction). It is
+        // resolved lazily on every use and never cached across iframe
+        // reloads; every access is guarded — nothing here may throw.
+
+        var HOOK_UNAVAILABLE_HINT =
+          "测试钩子不可用：需 Penpot 打开 AI 助手 tab、配置 mock SDK " +
+          "（mock-assistant-sdk.js），且 iframe 与本页同源。";
+
+        function resolveTestHook() {
+          try {
+            var win = iframe.contentWindow;
+            return win && win.__penpotAssistantTest
+              ? win.__penpotAssistantTest
+              : null;
+          } catch (cause) {
+            // cross-origin access throws; treat as "hook unavailable"
+            return null;
+          }
+        }
+
+        function markHookUnavailable(detail) {
+          shapeStatusEl.textContent = HOOK_UNAVAILABLE_HINT;
+          logSystem(
+            "__penpotAssistantTest unavailable" +
+              (detail ? ": " + detail : ""),
+          );
+        }
+
+        function shapeLabel(shape) {
+          var label =
+            String(shape.name || shape.id) + " / " + String(shape.type || "?");
+          if (shape.hidden) {
+            label += " (hidden)";
+          }
+          return label;
+        }
+
+        function rebuildShapeOptions(shapes) {
+          shapeSelect.textContent = "";
+          shapes.forEach(function (shape) {
+            var option = document.createElement("option");
+            option.value = String(shape.id);
+            option.appendChild(document.createTextNode(shapeLabel(shape)));
+            shapeSelect.appendChild(option);
+          });
+        }
+
+        function checkedShapeIds() {
+          var ids = [];
+          for (var i = 0; i < shapeSelect.options.length; i++) {
+            if (shapeSelect.options[i].selected) {
+              ids.push(shapeSelect.options[i].value);
+            }
+          }
+          return ids;
+        }
+
+        function firstShapeIds(count) {
+          // also checks the first N options so the listbox mirrors the
+          // multi-select demo about to be sent to Penpot
+          var ids = [];
+          for (var i = 0; i < shapeSelect.options.length; i++) {
+            shapeSelect.options[i].selected = ids.length < count;
+            if (shapeSelect.options[i].selected) {
+              ids.push(shapeSelect.options[i].value);
+            }
+          }
+          return ids;
+        }
+
+        function refreshSelectionDisplay(testHook) {
+          var hook = testHook || resolveTestHook();
+          if (!hook || typeof hook.getSelection !== "function") {
+            shapeSelectionEl.textContent = "(无)";
+            return;
+          }
+          try {
+            var ids = hook.getSelection() || [];
+            shapeSelectionEl.textContent = ids.length ? ids.join("\n") : "(无)";
+          } catch (cause) {
+            shapeSelectionEl.textContent = "(无)";
+          }
+        }
+
+        function readSelectionLater() {
+          // the store update after selectShapes may land slightly late;
+          // re-read once more so the display never goes stale
+          window.setTimeout(function () {
+            refreshSelectionDisplay();
+          }, 150);
+        }
+
+        function refreshShapeList() {
+          var testHook = resolveTestHook();
+          if (!testHook || typeof testHook.listShapes !== "function") {
+            shapeSelect.textContent = "";
+            refreshSelectionDisplay();
+            markHookUnavailable();
+            return;
+          }
+          try {
+            rebuildShapeOptions(testHook.listShapes() || []);
+            shapeStatusEl.textContent = "";
+            refreshSelectionDisplay(testHook);
+          } catch (cause) {
+            markHookUnavailable(String(cause));
+          }
+        }
+
+        function runSelectShapes(ids, emptyHint, logLabel) {
+          if (!ids.length) {
+            shapeStatusEl.textContent = emptyHint;
+            return;
+          }
+          var testHook = resolveTestHook();
+          if (!testHook || typeof testHook.selectShapes !== "function") {
+            markHookUnavailable();
+            return;
+          }
+          try {
+            testHook.selectShapes(ids);
+            shapeStatusEl.textContent = "";
+            logSystem(
+              logLabel +
+                ": selectShapes(" + ids.length + " id(s)) <- " + ids.join(","),
+            );
+            refreshSelectionDisplay(testHook);
+            readSelectionLater();
+          } catch (cause) {
+            markHookUnavailable(String(cause));
+          }
+        }
+
+        document
+          .getElementById("shapes-refresh")
+          .addEventListener("click", refreshShapeList);
+
+        document
+          .getElementById("shapes-select")
+          .addEventListener("click", function () {
+            runSelectShapes(
+              checkedShapeIds(),
+              "未勾选任何图层：先「刷新图层列表」，再在列表中勾选要选中的图层。",
+              "选中勾选图层",
+            );
+          });
+
+        document
+          .getElementById("shapes-demo-multi")
+          .addEventListener("click", function () {
+            runSelectShapes(
+              firstShapeIds(3),
+              "图层列表为空：先「刷新图层列表」。",
+              "多选演示",
+            );
+          });
+
+        document
+          .getElementById("shapes-clear")
+          .addEventListener("click", function () {
+            var testHook = resolveTestHook();
+            if (!testHook || typeof testHook.clearSelection !== "function") {
+              markHookUnavailable();
+              return;
+            }
+            try {
+              testHook.clearSelection();
+              shapeStatusEl.textContent = "";
+              logSystem("取消选中: clearSelection() <- all deselected");
+              refreshSelectionDisplay(testHook);
+              readSelectionLater();
+            } catch (cause) {
+              markHookUnavailable(String(cause));
+            }
+          });
+
+        // spec: iframe load 后自动拉取一次图层列表
+        iframe.addEventListener("load", refreshShapeList);
 
         logSystem("dev host ready - listening for scope " + SCOPE);
       })();

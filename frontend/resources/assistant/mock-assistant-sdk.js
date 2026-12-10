@@ -11,7 +11,11 @@
  *                              window.__mockAssistantDestroyed = true
  *   X_Assistant.on/off         minimal event registry; the SDK emits
  *                              "ai:createNewSession" when a new chat
- *                              gets its first user message
+ *                              gets its first user message and
+ *                              "ai:changeSession" after its own session
+ *                              switch succeeded ({sessionId} holds the
+ *                              new id, "" for a new chat) so Penpot can
+ *                              sync its locally tracked session id
  *   X_Assistant.getTools()     v2 session contract:
  *                              {jsSdk: {getSessionList, deleteSession},
  *                               changeSessionId(id)} — sessions are
@@ -19,17 +23,28 @@
  *                              survive the tab switch destroy/re-init
  *                              cycle; changeSessionId("") starts a new
  *                              chat, an unknown id throws so Penpot's
- *                              restore-failure fallback is exercisable
+ *                              restore-failure fallback is exercisable;
+ *                              both changeSessionId success paths emit
+ *                              "ai:changeSession" after the internal
+ *                              switch (id / "")
  *
  * The config Penpot passes to init carries (among others) the hooks
+ * `quickOperationRender` (zero-arg, resolves to the hidden "current
+ * selection" chip markup; Penpot keeps the chip in sync through its
+ * own DOM sync layer, so the mock only inserts it verbatim),
  * `beforeSendMesssage` (the host docs' spelling, preferred) and
  * `beforeSendMessage`, `afterSendMessage`, `onMessageFinish` and
  * `satisfactionRating.onComplete`. The placeholder UI exposes one
  * button per hook so the full callback event chain can be triggered by
- * hand, and a small input that pipes a message through the before-send
- * hook and prints the (enriched) result so the `envs: {PAGE_ID,
- * FILE_ID, DOC_CONTENT?, DOC_TITLE?}` injection performed by Penpot
- * is visible.
+ * hand, a 重渲染快捷操作区 button that re-inserts the chip markup
+ * (verifying that Penpot replays the chip state onto rebuilt DOM),
+ * and a small input that pipes a real-shaped message
+ * `{contents: [{type: "text", value}], sessionId}` through the
+ * before-send hook: on success the returned object is handed to
+ * `afterSendMessage` exactly once (a simulated successful send that
+ * advances Penpot's incremental cache) and printed so the selection
+ * context injection is visible; on throw/reject the error is printed
+ * and afterSendMessage is not called.
  *
  * Plain IIFE, zero dependencies, native DOM APIs only, styling through
  * a small injected <style> block (no external css).
@@ -163,6 +178,8 @@
       ".xmock-summary{margin:0;padding:6px 8px;background:#f4f4f5;",
       "border-radius:6px;font-family:ui-monospace,monospace;font-size:11px;",
       "white-space:pre-wrap;word-break:break-all}",
+      // neutral container only: the chip itself is styled by Penpot
+      ".xmock-quickops{display:block;min-height:20px}",
       ".xmock-title{font-weight:600;font-size:11px;text-transform:uppercase;",
       "letter-spacing:.04em;color:#71717a}",
       ".xmock-row{display:flex;gap:6px;flex-wrap:wrap}",
@@ -263,6 +280,10 @@
             ") " +
             JSON.stringify(welcomeRender)
           : "(not set)";
+    var quickOperationRenderText =
+      config && typeof config.quickOperationRender === "function"
+        ? "function"
+        : "(not set)";
     summary.appendChild(
       text(
         "appName          : " +
@@ -280,6 +301,9 @@
           "welcomeRender    : " +
           welcomeRenderText +
           "\n" +
+          "quickOperationRender : " +
+          quickOperationRenderText +
+          "\n" +
           "showWelcomeName  : " +
           get("showWelcomeName") +
           "\n" +
@@ -295,6 +319,62 @@
     button.appendChild(text(label));
     button.addEventListener("click", invoke);
     return button;
+  }
+
+  function renderQuickOperations(container) {
+    // Penpot always provides quickOperationRender (the hidden "current
+    // selection" chip); the mock stays neutral — the returned markup is
+    // inserted verbatim and only .xmock* css is applied around it. Any
+    // failure leaves the container empty instead of breaking render.
+    var renderHook = hook("quickOperationRender");
+    if (!renderHook) {
+      container.textContent = "";
+      logLine("quickOperationRender not configured, container left empty");
+      return;
+    }
+    var apply = function (markup) {
+      if (typeof markup !== "string") {
+        container.textContent = "";
+        logLine(
+          "quickOperationRender resolved to a non-string, container left empty",
+        );
+        return;
+      }
+      // a real re-insert (old nodes removed, new nodes added): this is
+      // what lets Penpot's MutationObserver replay the chip state onto
+      // the rebuilt DOM
+      container.textContent = "";
+      container.innerHTML = markup;
+      logLine(
+        "quickOperationRender markup inserted (" + markup.length + " chars)",
+      );
+    };
+    try {
+      Promise.resolve(renderHook()).then(apply, function (cause) {
+        container.textContent = "";
+        logLine("quickOperationRender rejected: " + cause);
+      });
+    } catch (cause) {
+      container.textContent = "";
+      logLine("quickOperationRender threw: " + cause);
+    }
+  }
+
+  function makeQuickOperationSection() {
+    var section = makeSection("Quick operations (selection chip)");
+
+    // chat-area header: the chip container sits above the summary
+    var container = el("div", "xmock-quickops");
+    section.appendChild(container);
+
+    var row = el("div", "xmock-row");
+    row.appendChild(
+      makeTriggerButton("重渲染快捷操作区", function () {
+        renderQuickOperations(container);
+      }),
+    );
+    section.appendChild(row);
+    return section;
   }
 
   function makeTriggerSection() {
@@ -359,17 +439,21 @@
     var result = el("pre", "xmock-json");
     result.appendChild(
       text(
-        "Type a message and press Send: it goes through the\n" +
-          "config before-send hook and the (enriched) object\n" +
-          "returned by Penpot is printed here.",
+        "Type a message and press Send: {contents:[{type:\"text\",\n" +
+          "value}], sessionId} goes through the before-send hook; on\n" +
+          "success afterSendMessage is called once (simulated send,\n" +
+          "lets Penpot's incremental cache advance) and the enriched\n" +
+          "object is printed here.",
       ),
     );
 
     var runDemo = function () {
       var content = input.value.trim() || "Hello from the mock SDK";
+      // the real message shape: sessionId stays null until the first
+      // user message created the session (a new chat has no uid yet)
       var message = {
-        id: "mock-msg-" + ++messageCounter,
-        content: content,
+        contents: [{ type: "text", value: content }],
+        sessionId: (currentSession && currentSession.uid) || null,
       };
 
       var beforeHook = resolveBeforeSendHook();
@@ -386,18 +470,40 @@
           ? "beforeSendMesssage"
           : "beforeSendMessage";
 
-      var display = function (returned) {
-        result.textContent = hookName + " returned:\n" + safeJson(returned);
+      var finishSend = function (returned) {
+        // prefer the object the hook returned, fall back to the
+        // original one (hooks may also just mutate in place)
+        var sent =
+          returned && typeof returned === "object" ? returned : message;
+        result.textContent = hookName + " returned:\n" + safeJson(sent);
+        var afterHook = hook("afterSendMessage");
+        if (!afterHook) {
+          logLine("afterSendMessage not configured, skipped");
+          return;
+        }
+        try {
+          // exactly one call per successful send: simulates "send
+          // succeeded" so the host's incremental cache advances
+          afterHook(sent);
+          logLine(
+            "afterSendMessage <- " +
+              safeJson({ contents: sent.contents, sessionId: sent.sessionId }),
+          );
+        } catch (cause) {
+          logLine("afterSendMessage threw: " + cause);
+        }
       };
 
       try {
         var returned = beforeHook(message);
         if (returned && typeof returned.then === "function") {
-          returned.then(display, function (cause) {
+          returned.then(finishSend, function (cause) {
+            // a failed send must not advance the cache
             result.textContent = hookName + " rejected:\n" + String(cause);
+            logLine(hookName + " rejected: " + cause);
           });
         } else {
-          display(returned);
+          finishSend(returned);
         }
         logLine(hookName + " -> " + safeJson(message));
       } catch (cause) {
@@ -551,6 +657,7 @@
       head.appendChild(title);
       root.appendChild(head);
 
+      root.appendChild(makeQuickOperationSection());
       root.appendChild(makeSummary());
       root.appendChild(makeSessionSection());
       root.appendChild(makeTriggerSection());
@@ -560,6 +667,14 @@
       mountElement.appendChild(root);
 
       renderCurrentSession();
+
+      // first paint of the chip: run after every section exists (the
+      // log included) so hook failures get their SDK log line, and
+      // once per (re)build exactly like the real chat area would
+      var quickOps = mountElement.querySelector(".xmock-quickops");
+      if (quickOps) {
+        renderQuickOperations(quickOps);
+      }
 
       logLine("mock SDK rendered (mount: " + mountId + ")");
     },
@@ -629,6 +744,10 @@
             // ai:createNewSession event) with its first user message
             currentSession = null;
             renderCurrentSession();
+            // emitted after the internal switch: Penpot syncs its
+            // locally tracked session id from this event ("" clears it)
+            emit("ai:changeSession", { sessionId: "" });
+            logLine("ai:changeSession <- (new chat)");
             return;
           }
           var found = loadSessions().find(function (session) {
@@ -636,13 +755,19 @@
           });
           if (!found) {
             // deliberate: lets Penpot exercise its restore-failure
-            // fallback path against the mock
+            // fallback path against the mock; a failed switch must
+            // not emit
             throw new Error(
               "mock-assistant-sdk: unknown session " + sessionId,
             );
           }
           currentSession = found;
           renderCurrentSession();
+          // emitted after the internal switch so a handler reading the
+          // new current session (data.sessionId / current box) sees it
+          // already applied
+          emit("ai:changeSession", { sessionId: sessionId });
+          logLine("ai:changeSession <- " + sessionId);
         },
 
         // auto-open contract: called by Penpot right after init when

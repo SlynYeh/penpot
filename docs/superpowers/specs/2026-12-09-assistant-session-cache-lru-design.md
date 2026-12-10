@@ -3,7 +3,8 @@
 日期：2026-12-09
 状态：已确认（三项问答已确认：范围 = 修恢复竞态 + 补 LRU/可配；「最近」= 保存与恢复成功都算；
 LRU 存储 = 方案 A 值加时间戳。设计六节整体通过，可直接进入实现）
-开发分支：`feat/assistant-init-env-config`（当前工作分支）
+开发分支：`develop_20261209`（2026-12-10 起后续工作转到此分支；v3 已有 commit 已 cherry-pick 过来，
+原 `feat/assistant-init-env-config` 上的对应 8 个 commit 保留为历史）
 
 ## 背景与目标
 
@@ -202,7 +203,7 @@ LRU：
 
 ## 工作流约束
 
-- 功能开发在新分支进行（沿用当前 `feat/assistant-init-env-config`，如需独立分支
+- 功能开发在 `develop_20261209` 上进行（用户 2026-12-10 指定；如需独立分支
   先 `git checkout -b feat/…`）；
 - 实现走 superpowers writing-plans → 执行流程，bug 修复先 RED 后 GREEN；
 - 提交仅在用户要求时进行；绝不 push。

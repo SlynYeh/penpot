@@ -10,7 +10,7 @@
 
 **Spec:** `docs/superpowers/specs/2026-12-09-assistant-session-cache-lru-design.md`
 
-**分支/工作区:** 当前分支 `feat/assistant-init-env-config`，主工作树（用户约定不用 worktree）。
+**分支/工作区:** 当前分支 `develop_20261209`（v3 已有工作已 cherry-pick 至此；用户约定主工作树、不用 worktree）。
 
 **测试运行方式（全程容器内）:** frontend CLJS 测试必须在 devenv 容器内跑（宿主工具链会坏，见 `.serena/memories/frontend/testing.md`）。容器名 `penpot-devenv-ws0-main`，仓库挂载在 `/home/penpot/penpot`。每个 TDD 循环：
 

@@ -305,9 +305,9 @@
                                         (embed/attachments)
                                         (embed/doc-title)])
                             :open-chat-ready? (fn []
-                                                 (let [open-chat! (:open-chat! (fresh-sdk-tools))]
-                                                   (vreset! resolved-open-chat! open-chat!)
-                                                   (some? open-chat!)))
+                                                (let [open-chat! (:open-chat! (fresh-sdk-tools))]
+                                                  (vreset! resolved-open-chat! open-chat!)
+                                                  (some? open-chat!)))
                             :open-chat! (fn [prompt options]
                                           ;; Never log the values
                                           ;; themselves: the prompt may be

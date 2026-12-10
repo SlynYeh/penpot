@@ -1098,6 +1098,79 @@
 (t/deftest config-default-matches-the-contract-anchor
   (t/is (= assistant/default-max-files cf/x-front-session-cache-max-files)))
 
+;; --- settle-restore! ------------------------------------------------------
+
+(defn- flush-async
+  "Runs `f` on the next macrotask tick so promesa's microtask
+  callbacks (p/handle dispatch) have settled, then calls done."
+  [done f]
+  (js/setTimeout (fn [] (f) (done)) 0))
+
+(t/deftest settle-restore-dispatches-restored-on-resolve
+  (t/async done
+    (let [calls (atom [])]
+      (assistant/settle-restore!
+       {:change!      (fn [_] nil)
+        :saved-id     "s1"
+        :adopt!       (fn [_] (p/resolved nil))
+        :on-restored! (fn [_] (swap! calls conj :restored))
+        :on-failed!   (fn [_] (swap! calls conj :failed))})
+      (flush-async done (fn [] (t/is (= [:restored] @calls)))))))
+
+(t/deftest settle-restore-dispatches-failed-on-a-real-rejection
+  (t/async done
+    (let [calls  (atom [])
+          reason (js/Error. "boom")]
+      (assistant/settle-restore!
+       {:change!      (fn [_] nil)
+        :saved-id     "s1"
+        :adopt!       (fn [_] (p/rejected reason))
+        :on-restored! (fn [_] (swap! calls conj :restored))
+        :on-failed!   (fn [e] (swap! calls conj [:failed e]))})
+      (flush-async done (fn []
+                          (t/is (= [[:failed reason]] @calls))
+                          (t/is (identical? reason (second (first @calls)))))))))
+
+(t/deftest settle-restore-survives-a-falsy-rejection-reason
+  ;; THE sentinel regression pin: promesa passes the rejection reason
+  ;; through unnormalized, so reject(nil) must reach on-failed!, never
+  ;; read as success
+  (t/async done
+    (let [calls (atom [])]
+      (assistant/settle-restore!
+       {:change!      (fn [_] nil)
+        :saved-id     "s1"
+        :adopt!       (fn [_] (p/rejected nil))
+        :on-restored! (fn [_] (swap! calls conj :restored))
+        :on-failed!   (fn [_] (swap! calls conj :failed))})
+      (flush-async done (fn [] (t/is (= [:failed] @calls)))))))
+
+(t/deftest settle-restore-dispatches-failed-on-a-synchronous-throw
+  (t/async done
+    (let [calls  (atom [])
+          cause  (js/Error. "sync")]
+      (assistant/settle-restore!
+       {:change!      (fn [_] (throw cause))
+        :saved-id     "s1"
+        :adopt!       (fn [_] (p/resolved nil))
+        :on-restored! (fn [_] (swap! calls conj :restored))
+        :on-failed!   (fn [e] (swap! calls conj [:failed e]))})
+      (flush-async done (fn [] (t/is (= [[:failed cause]] @calls)))))))
+
+(t/deftest settle-restore-keeps-on-failed-out-of-on-restored-throws
+  ;; structural: an error thrown by the success handler must reject
+  ;; the returned promise instead of being routed to on-failed!
+  (t/async done
+    (let [calls (atom [])]
+      (-> (assistant/settle-restore!
+           {:change!      (fn [_] nil)
+            :saved-id     "s1"
+            :adopt!       (fn [_] (p/resolved nil))
+            :on-restored! (fn [_] (throw (js/Error. "handler")))
+            :on-failed!   (fn [_] (swap! calls conj :failed))})
+          (p/catch (fn [_e] (swap! calls conj :rejected))))
+      (flush-async done (fn [] (t/is (= [:rejected] @calls)))))))
+
 ;; --- parse-stored-entry / sanitize-max-files ------------------------------
 
 (t/deftest parse-stored-entry-reads-the-json-format

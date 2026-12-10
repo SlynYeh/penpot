@@ -420,6 +420,26 @@
     :max-attempts max-attempts
     :poll-ms      poll-ms}))
 
+(defn settle-restore!
+  "Settles one restore attempt: calls `change!` with `saved-id` under
+  `adopt!` (the adopt-sdk-result wrapper), tags success with the
+  ::restored sentinel, and dispatches exactly one of `on-restored!`
+  (nil argument) or `on-failed!` (the rejection reason). The sentinel
+  matters: promesa's p/handle passes the rejection reason through
+  unnormalized, so a falsy reason (reject() with no argument) must
+  not be discriminated by error truthiness. An error thrown by
+  `on-restored!` rejects the promise this returns instead of being
+  routed to `on-failed!`. Everything is injectable for tests."
+  [{:keys [change! saved-id adopt! on-restored! on-failed!]}]
+  (p/handle
+   (-> (try (adopt! (change! saved-id))
+            (catch :default cause (p/rejected cause)))
+       (p/then (constantly ::restored)))
+   (fn [value error]
+     (if (= value ::restored)
+       (on-restored! nil)
+       (on-failed! error)))))
+
 ;; -------------------------------------------------------------------------
 ;; v2/v3: session memory (localStorage) and history list formatting.
 ;; Pure key building / parsing lives here so the exact contracts stay

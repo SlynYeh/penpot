@@ -436,22 +436,17 @@
                               ;; :ready! below is the UTIL callback
                               ;; "tool found", not the component's ready!
                               :ready!     (fn [change!]
-                                            ;; p/handle + a success
-                                            ;; sentinel: the rejection
-                                            ;; reason is passed through
-                                            ;; unnormalized and can be
-                                            ;; falsy, so the outcome is
-                                            ;; discriminated on the
-                                            ;; tagged value, not on
-                                            ;; error truthiness
-                                            (p/handle
-                                             (-> (try (adopt-sdk-result (change! saved-id))
-                                                      (catch :default cause (p/rejected cause)))
-                                                 (p/then (constantly ::restored)))
-                                             (fn [value error]
-                                               (if (= value ::restored)
-                                                 (on-restored! nil)
-                                                 (on-failed! error)))))
+                                            ;; settle-restore! owns the
+                                            ;; outcome discrimination
+                                            ;; (success sentinel vs
+                                            ;; rejection reason); it is
+                                            ;; util-level and unit tested
+                                            (assistant/settle-restore!
+                                             {:change!      change!
+                                              :saved-id     saved-id
+                                              :adopt!       adopt-sdk-result
+                                              :on-restored! on-restored!
+                                              :on-failed!   on-failed!}))
                               :exhausted! on-exhausted!})))))
 
              init-and-render!

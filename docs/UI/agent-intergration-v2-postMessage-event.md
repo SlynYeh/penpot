@@ -87,6 +87,7 @@ SDK `init` 所需的参数不再经 postMessage 获取：
 | `welcomeRender`（可选） | `PENPOT_X_FRONT_WELCOME_RENDER` → `penpotXFrontWelcomeRender`；值是欢迎内容字符串（新对话顶部的欢迎部分，一般是一段 HTML），Penpot **原样透传**；未配置或为空白时**不传该键**，SDK 用自身默认欢迎语，不影响助手 tab 启动 |
 | `showWelcomeName` | Penpot 侧**固定传 `false`**（不显示欢迎语标题）；没有对应 env，不可配置 |
 | `idToken` | 宿主在与 Penpot iframe **同源**的 sessionStorage 写入 `EBEE_USER_KEY`，值为 JSON `{ idToken: "xxx" }` |
+| （Penpot 内部，不传 SDK）会话缓存上限 | `PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES` → `penpotXFrontSessionCacheMaxFiles`；助手会话缓存每 profile 保留的最近文档数上限（LRU，默认 20，正整数，非法回退） |
 
 `prompts` 的解析在 Penpot 前端完成（entrypoint 只把字符串原样写进 js/config.js）：
 

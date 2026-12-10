@@ -205,6 +205,13 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
   // Docker 部署: 可用环境变量 PENPOT_X_FRONT_WELCOME_RENDER 配置(规则同上;
   // compose 里取值须加引号, 多行标记建议用 |- 块标量)。
   globalThis.penpotXFrontWelcomeRender = "";
+  // 可选的助手会话缓存上限: 每个 profile 记忆最近 N 个文档的最后会话(LRU,
+  // 超限淘汰最旧; 时间按最近保存/恢复计, 假设时钟单调)。默认 20; 直接编辑
+  // 本文件时小数会被截断取整, 非正整数/无法解析回退 20。Docker 部署: 可用
+  // 环境变量 PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES 配置(必须是正整数,
+  // 由 nginx-entrypoint.sh 校验后追加赋值, 优先级更高; 非法值告警并保留
+  // 此处默认)。
+  globalThis.penpotXFrontSessionCacheMaxFiles = 20;
 })();
 
 (function () {

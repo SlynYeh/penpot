@@ -227,6 +227,12 @@ services:
       # markup); a literal `$` must be written `$$` (compose
       # interpolates it).
       # PENPOT_X_FRONT_WELCOME_RENDER: "<div class=\"ai-welcome\">Hello</div>"
+      # Optional (fork feature): how many distinct files' last assistant
+      # sessions the tab remembers per profile — an LRU cap, the oldest
+      # file's entry is evicted on overflow. Must be a plain positive
+      # integer (anything else is rejected with a warning, keeping the
+      # built-in default of 20).
+      # PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES: "20"
 
   penpot-backend:
     image: "penpotapp/backend:${PENPOT_VERSION:-2.16}"

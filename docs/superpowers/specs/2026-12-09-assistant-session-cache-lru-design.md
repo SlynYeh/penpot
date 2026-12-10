@@ -176,7 +176,7 @@ LRU：
 | 情形 | 行为 |
 |---|---|
 | localStorage 不可用 | 全部 no-op（现有 nil-safe 模式保留） |
-| 损坏 JSON 值 | 读为 nil；下次保存覆盖 |
+| 损坏值（JSON object 但无有效 sid/ts） | 读为 nil；下次保存覆盖。其余非空白值（旧纯字符串、垃圾、截断 JSON）按 `{sid, ts:0}` legacy 恢复一次、最先淘汰、restore 失败自清 |
 | 同文件重复保存 | 同键覆盖，ts 刷新，不增计数 |
 | 双账号同浏览器 | 键前缀按 profile 隔离，各自独立计 N |
 | 同 profile 双 tab 并发 | 单键写 last-writer-wins；淘汰扫描可能竞争，最坏多删/少删一条，可接受（注明，不做锁） |

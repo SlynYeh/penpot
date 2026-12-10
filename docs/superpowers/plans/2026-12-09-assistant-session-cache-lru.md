@@ -61,7 +61,7 @@ docker exec penpot-devenv-ws0-main bash -lc 'cd /home/penpot/penpot/frontend && 
   (t/is (= {:sid "legacy-session" :ts 0}
            (assistant/parse-stored-entry "legacy-session"))))
 
-(t/deftest parse-stored-entry-rejects-unusable-values
+(t/deftest parse-stored-entry-sorts-values-into-v3-corrupt-and-legacy
   (t/is (nil? (assistant/parse-stored-entry nil)))
   (t/is (nil? (assistant/parse-stored-entry "")))
   (t/is (nil? (assistant/parse-stored-entry "   ")))
@@ -70,7 +70,19 @@ docker exec penpot-devenv-ws0-main bash -lc 'cd /home/penpot/penpot/frontend && 
   (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\"}")))
   (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":0}")))
   (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"\",\"ts\":5}")))
-  (t/is (nil? (assistant/parse-stored-entry "[1,2]"))))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\" \",\"ts\":5}")))
+  (t/is (nil? (assistant/parse-stored-entry 42)))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":\"5\"}")))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":123,\"ts\":5}")))
+  ;; every other non-blank string is a ts-0 legacy entry: v2 plain
+  ;; strings restore once, junk/truncated JSON evicts first and
+  ;; self-clears on a failed restore
+  (t/is (= {:sid "[1,2]" :ts 0} (assistant/parse-stored-entry "[1,2]")))
+  (t/is (= {:sid "123" :ts 0} (assistant/parse-stored-entry "123")))
+  (t/is (= {:sid "null" :ts 0} (assistant/parse-stored-entry "null")))
+  (t/is (= {:sid "true" :ts 0} (assistant/parse-stored-entry "true")))
+  (t/is (= {:sid "{\"sid\":\"s1\",\"ts\":12" :ts 0}
+           (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":12"))))
 
 (t/deftest sanitize-max-files-falls-back-to-the-default
   (t/is (= 20 (assistant/sanitize-max-files nil)))
@@ -113,7 +125,7 @@ Expected: FAIL/ERROR——`parse-stored-entry`、`sanitize-max-files` 为未知 
   fallback contract stays unit-testable; every save consumer runs its
   configured bound through this."
   [value]
-  (if (and (int? value) (pos? value))
+  (if (pos-int? value)
     value
     default-max-files))
 
@@ -128,16 +140,22 @@ Expected: FAIL/ERROR——`parse-stored-entry`、`sanitize-max-files` 为未知 
   restoring, and the zero timestamp makes legacy entries evicted
   first. Public so the exact contracts stay unit-testable."
   [raw]
-  (when (and (string? raw) (pos? (count (str/trim raw))))
+  (when (and (string? raw) (not (str/blank? raw)))
     (let [parsed (try (js/JSON.parse raw) (catch :default _ nil))]
       (if (object? parsed)
         (let [sid (obj/get parsed "sid")
               ts  (obj/get parsed "ts")]
-          (when (and (string? sid)
-                     (pos? (count sid))
-                     (number? ts)
-                     (pos? ts))
-            {:sid sid :ts ts}))
+          (if (and (string? sid)
+                   (not (str/blank? sid))
+                   (number? ts)
+                   (pos? ts))
+            {:sid sid :ts ts}
+            ;; a JSON object without a usable sid/ts is corrupt, not
+            ;; legacy: the next save overwrites it
+            nil))
+        ;; anything else — the v2 plain session-id strings, junk like
+        ;; arrays, scalars or truncated JSON — restores as a ts-0
+        ;; legacy entry, evicted first and self-clearing on restore
         {:sid raw :ts 0}))))
 
 ```
@@ -267,6 +285,16 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 ```
 
+**1d.** 顺带修两处 Task 1 质量审查遗留（同文件、同 commit）：
+
+- `assistant.cljs` 的 `parse-stored-entry` raw 守卫由 `(pos? (count (str/trim raw)))` 改为 `(not (str/blank? raw))`（与 sid 检查同用 blank 语义，奇异空白统一拒绝）；
+- `parse-stored-entry-sorts-values-into-v3-corrupt-and-legacy` 追加两条类型钉死断言：
+
+```clojure
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":\"5\"}")))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":123,\"ts\":5}")))
+```
+
 - [ ] **Step 2: 跑测试确认失败**
 
 Run: 测试命令。
@@ -313,7 +341,7 @@ Expected: FAIL——`save-session-id-writes-the-json-format` 失败（旧 save �
                                    :or {storage (resolve-session-storage)}}]
    (when (and (some? storage)
               (string? session-id)
-              (pos? (count session-id)))
+              (not (str/blank? session-id)))
      (try (.setItem storage
                     (session-storage-key profile-id file-id)
                     (encode-stored-entry {:sid session-id :ts (js/Date.now)}))
@@ -527,7 +555,7 @@ Expected: FAIL/ERROR——`select-evict-keys`、`collect-entries` 未知 var；`
                                         storage (resolve-session-storage)}}]
    (when (and (some? storage)
               (string? session-id)
-              (pos? (count session-id)))
+              (not (str/blank? session-id)))
      (try (.setItem storage
                     (session-storage-key profile-id file-id)
                     (encode-stored-entry {:sid session-id :ts (js/Date.now)}))

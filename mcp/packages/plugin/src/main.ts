@@ -1,8 +1,4 @@
 import "./style.css";
-import { shouldReconnectAfterClose } from "./ReconnectPolicy";
-import { SessionId } from "./SessionId";
-import { SessionIdDisplay } from "./SessionIdDisplay";
-import type { PluginConnectionInit } from "../../common/src";
 
 /**
  * the maximum allowed size for task responses sent back to the MCP server in the integrated remote MCP mode.
@@ -20,21 +16,6 @@ document.body.dataset.theme = searchParams.get("theme") ?? "light";
 
 // WebSocket connection to the MCP server
 let ws: WebSocket | null = null;
-let connectionSessionId: string | null = null;
-let connectionRequestId: string | null = null;
-let connectionReady = false;
-
-const HEARTBEAT_INTERVAL_MS = 10_000;
-const RECONNECT_BASE_DELAY_MS = 1_000;
-const RECONNECT_MAX_DELAY_MS = 30_000;
-
-// transport-level reconnect state for the plugin WebSocket
-let shouldReconnect = false;
-let lastConnectionUrl: string | undefined;
-let lastConnectionToken: string | undefined;
-let reconnectAttempts = 0;
-let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
 /**
  * indicates whether the plugin is running with the Penpot-integrated remote MCP server enabled
@@ -52,8 +33,6 @@ const connectBtn = document.getElementById("connect-btn") as HTMLButtonElement;
 const disconnectBtn = document.getElementById("disconnect-btn") as HTMLButtonElement;
 const versionWarningEl = document.getElementById("version-warning") as HTMLElement;
 const versionWarningTextEl = document.getElementById("version-warning-text") as HTMLElement;
-const sessionIdEl = document.getElementById("session-id");
-const sessionIdDisplay = sessionIdEl ? new SessionIdDisplay(sessionIdEl, navigator.clipboard) : null;
 
 /**
  * Updates the status pill and button visibility based on connection state.
@@ -70,7 +49,6 @@ function updateConnectionStatus(code: string, label: string): void {
     }
 
     const isConnected = code === "connected";
-    sessionIdDisplay?.setSessionId(isConnected ? connectionSessionId : null);
     if (connectBtn) connectBtn.hidden = isConnected;
     if (disconnectBtn) disconnectBtn.hidden = !isConnected;
 
@@ -78,7 +56,6 @@ function updateConnectionStatus(code: string, label: string): void {
         {
             type: "update-connection-status",
             status: code,
-            sessionId: connectionSessionId,
         },
         "*"
     );
@@ -131,7 +108,6 @@ function sendTaskResponse(response: any): void {
                 id: response.id,
                 success: false,
                 error: errorMessage,
-                rollbacks: response.rollbacks,
             };
             responseString = JSON.stringify(response);
         }
@@ -143,81 +119,11 @@ function sendTaskResponse(response: any): void {
 }
 
 /**
- * Emits a liveness signal from the plugin event loop.
- *
- * WebSocket ping/pong is not enough here: browsers can answer protocol pings while
- * page JavaScript is frozen and unable to run MCP tasks. The plugin sends one on a timer and
- * in answer to each heartbeat request of the server, since a browser runs the timers of a
- * hidden page as rarely as once a minute but handles socket messages at once.
- */
-function sendHeartbeat(): boolean {
-    if (connectionReady && ws?.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "heartbeat" }));
-        return true;
-    }
-    return false;
-}
-
-/** Starts heartbeat emission for the active WebSocket. */
-function startHeartbeat(): void {
-    stopHeartbeat();
-    heartbeatTimer = setInterval(sendHeartbeat, HEARTBEAT_INTERVAL_MS);
-}
-
-/** Stops heartbeat emission for the active WebSocket. */
-function stopHeartbeat(): void {
-    if (heartbeatTimer !== null) {
-        clearInterval(heartbeatTimer);
-        heartbeatTimer = null;
-    }
-}
-
-/**
- * Delay before the next reconnect, using capped exponential backoff.
- *
- * Keeps recovery fast for short drops without hammering an unavailable server.
- */
-function computeReconnectDelay(attempts: number): number {
-    return Math.min(RECONNECT_BASE_DELAY_MS * 2 ** attempts, RECONNECT_MAX_DELAY_MS);
-}
-
-/** Schedules one WebSocket reconnect attempt with backoff. */
-function scheduleReconnect(): void {
-    if (!shouldReconnect || reconnectTimer !== null) {
-        return;
-    }
-    const delay = computeReconnectDelay(reconnectAttempts);
-    reconnectAttempts++;
-    reconnectTimer = setTimeout(() => {
-        reconnectTimer = null;
-        if (shouldReconnect && ws?.readyState !== WebSocket.OPEN && ws?.readyState !== WebSocket.CONNECTING) {
-            connectToMcpServer(lastConnectionUrl, lastConnectionToken);
-        }
-    }, delay);
-}
-
-/** Cancels pending reconnection and resets backoff. */
-function cancelReconnect(): void {
-    if (reconnectTimer !== null) {
-        clearTimeout(reconnectTimer);
-        reconnectTimer = null;
-    }
-    reconnectAttempts = 0;
-}
-
-/**
  * Establishes a WebSocket connection to the MCP server.
  */
 function connectToMcpServer(baseUrl?: string, token?: string): void {
-    shouldReconnect = true;
-    lastConnectionUrl = baseUrl;
-    lastConnectionToken = token;
-
     if (ws?.readyState === WebSocket.OPEN) {
-        if (connectionReady) updateConnectionStatus("connected", "Connected");
-        return;
-    }
-    if (ws?.readyState === WebSocket.CONNECTING) {
+        updateConnectionStatus("connected", "Connected");
         return;
     }
 
@@ -230,35 +136,21 @@ function connectToMcpServer(baseUrl?: string, token?: string): void {
         }
 
         ws = new WebSocket(wsUrl);
-        const socket = ws;
-        connectionRequestId = crypto.randomUUID();
-        connectionSessionId = null;
-        connectionReady = false;
         updateConnectionStatus("connecting", "Connecting...");
 
         ws.onopen = () => {
-            if (ws !== socket) return;
-            parent.postMessage({ type: "connection-metadata-request", sessionId: connectionRequestId }, "*");
+            setTimeout(() => {
+                if (ws) {
+                    console.log("Connected to MCP server");
+                    updateConnectionStatus("connected", "Connected");
+                }
+            }, 100);
         };
 
         ws.onmessage = (event) => {
-            if (ws !== socket) return;
             try {
                 console.log("Received from MCP server:", event.data);
                 const request = JSON.parse(event.data);
-                if (request.type === "initialized") {
-                    if (ws !== socket) return;
-                    connectionReady = true;
-                    cancelReconnect();
-                    startHeartbeat();
-                    updateConnectionStatus("connected", "Connected");
-                    parent.postMessage({ type: "context-request" }, "*");
-                    return;
-                }
-                if (request.type === "heartbeat-request") {
-                    sendHeartbeat();
-                    return;
-                }
                 // Track the current task received from the MCP server
                 if (request.task) {
                     updateCurrentTask(request.task);
@@ -272,9 +164,7 @@ function connectToMcpServer(baseUrl?: string, token?: string): void {
         };
 
         ws.onclose = (event: CloseEvent) => {
-            if (ws !== socket) return;
-            stopHeartbeat();
-            // keep the explicit error state if one was already shown
+            // If we've send the error update we don't send the disconnect as well
             if (!wsError) {
                 console.log("Disconnected from MCP server");
                 const label = event.reason ? `Disconnected: ${event.reason}` : "Disconnected";
@@ -282,15 +172,6 @@ function connectToMcpServer(baseUrl?: string, token?: string): void {
                 updateCurrentTask(null);
             }
             ws = null;
-            connectionSessionId = null;
-            connectionReady = false;
-            if (!shouldReconnectAfterClose(event.code)) {
-                // a policy violation requires the user to correct the connection settings
-                shouldReconnect = false;
-                cancelReconnect();
-                return;
-            }
-            scheduleReconnect();
         };
 
         ws.onerror = (error) => {
@@ -305,21 +186,6 @@ function connectToMcpServer(baseUrl?: string, token?: string): void {
         const label = reason ? `Connection failed: ${reason}` : "Connection failed";
         updateConnectionStatus("error", label);
     }
-}
-
-/** Closes the socket without reconnecting. */
-function disconnectFromMcpServer(): void {
-    shouldReconnect = false;
-    cancelReconnect();
-    stopHeartbeat();
-    const socket = ws;
-    ws = null;
-    connectionRequestId = null;
-    connectionSessionId = null;
-    connectionReady = false;
-    socket?.close();
-    updateConnectionStatus("disconnected", "Disconnected");
-    updateCurrentTask(null);
 }
 
 copyCodeBtn?.addEventListener("click", () => {
@@ -337,57 +203,11 @@ connectBtn?.addEventListener("click", () => {
 });
 
 disconnectBtn?.addEventListener("click", () => {
-    disconnectFromMcpServer();
+    ws?.close();
 });
 
 // Listen plugin.ts messages
-window.addEventListener("message", async (event) => {
-    if (event.data.type === "initialize") {
-        const initialization = event.data as PluginConnectionInit & { penpotUserSessionId?: string };
-        const socket = ws;
-        const requestId = connectionRequestId;
-        if (
-            !shouldReconnect ||
-            socket?.readyState !== WebSocket.OPEN ||
-            initialization.session.sessionId !== requestId
-        ) {
-            return;
-        }
-        try {
-            if (!initialization.penpotUserSessionId) {
-                throw new Error("Missing Penpot user session ID");
-            }
-            const sessionId = await SessionId.forSession(initialization.penpotUserSessionId);
-            if (
-                !shouldReconnect ||
-                ws !== socket ||
-                connectionRequestId !== requestId ||
-                socket.readyState !== WebSocket.OPEN
-            ) {
-                return;
-            }
-            connectionSessionId = sessionId;
-            socket.send(
-                JSON.stringify({
-                    type: "initialize",
-                    session: { ...initialization.session, sessionId },
-                })
-            );
-        } catch (error) {
-            console.error("Failed to initialize MCP session:", error);
-            if (ws === socket) {
-                disconnectFromMcpServer();
-                updateConnectionStatus("error", "Failed to initialize MCP session");
-            }
-        }
-        return;
-    }
-    if (event.data.type === "context-update") {
-        if (connectionReady && ws?.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify(event.data));
-        }
-        return;
-    }
+window.addEventListener("message", (event) => {
     if (event.data.type === "mcp-mode") {
         isIntegratedRemoteMcp = event.data.integratedRemoteMcp;
     }
@@ -404,46 +224,12 @@ window.addEventListener("message", async (event) => {
         }
     }
     if (event.data.type === "stop-server") {
-        disconnectFromMcpServer();
+        ws?.close();
     } else if (event.data.source === "penpot") {
         document.body.dataset.theme = event.data.theme;
     } else if (event.data.type === "task-response") {
         // Forward task response back to MCP server
         sendTaskResponse(event.data.response);
-    }
-});
-
-/** Sends a heartbeat or reconnects after the tab becomes active again. */
-function handleTabResumed(): void {
-    if (!shouldReconnect) {
-        return;
-    }
-    if (ws?.readyState === WebSocket.OPEN) {
-        sendHeartbeat();
-    } else if (ws?.readyState !== WebSocket.CONNECTING) {
-        cancelReconnect();
-        connectToMcpServer(lastConnectionUrl, lastConnectionToken);
-    }
-}
-
-// Chrome supports freeze/resume; Firefox does not. That is acceptable because
-// Firefox still supports visibilitychange, and stale heartbeats detect any tab
-// suspension that prevents plugin JavaScript from running tasks.
-
-// Chrome: about to pause page JavaScript.
-document.addEventListener("freeze", () => {
-    if (connectionReady && ws?.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "freeze" }));
-    }
-});
-
-// Chrome: frozen page resumed.
-document.addEventListener("resume", handleTabResumed);
-
-// Chrome and Firefox: tab visibility changed.
-document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-        handleTabResumed();
     }
 });
 

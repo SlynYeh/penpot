@@ -1,8 +1,16 @@
+import "@penpot/plugin-types";
+
+declare module "@penpot/plugin-types" {
+    interface Penpot {
+        /** The Penpot application version string. */
+        version: string;
+    }
+}
+
 interface McpOptions {
     getToken(): string;
     getServerUrl(): string;
-    isConnectionRequested(): boolean;
-    setMcpStatus(status: string, sessionId?: string);
+    setMcpStatus(status: string);
     on(eventType: "disconnect" | "connect", cb: () => void);
 }
 

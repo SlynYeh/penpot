@@ -18,7 +18,8 @@
  *   pnpm run test:integration:export
  */
 import * as net from "node:net";
-import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 
 import { PenpotMcpServer } from "../src/PenpotMcpServer";
 import { ExportShapeTool } from "../src/tools/ExportShapeTool";

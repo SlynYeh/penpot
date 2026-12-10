@@ -3,7 +3,6 @@
   "private": true,
   "version": "1.0.0",
   "type": "module",
-  "packageManager": "pnpm@12.23.0+sha512.02da94ffaf133f46074322afe552f90d40b5f71ae259aefbccdacc5085b1d617e98d65e0131f5748b9b67445978ee5055d7d59a473f1eef0d504854fefcd5975",
   "scripts": {
     "start": "vite build --watch --config vite.config.ts",
     "start:multi-user": "pnpm run start",
@@ -13,13 +12,13 @@
     "clean": "rm -rf dist/"
   },
   "dependencies": {
-    "@penpot/plugin-styles": "1.6.0",
-    "@penpot/plugin-types": "link:../../../plugins/libs/plugin-types"
+    "@penpot/plugin-styles": "1.4.2",
+    "@penpot/plugin-types": "1.4.2"
   },
   "devDependencies": {
     "cross-env": "^10.1.0",
     "typescript": "^6.0.3",
-    "vite": "^8.3.8",
+    "vite": "^8.1.1",
     "vite-live-preview": "^0.4.0"
   }
 }

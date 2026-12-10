@@ -3,7 +3,6 @@ import "reflect-metadata";
 import { TextResponse, ToolResponse } from "./ToolResponse";
 import type { PenpotMcpServer, SessionContext } from "./PenpotMcpServer";
 import { createLogger } from "./logger";
-import { RollbackNotices } from "./RollbackNotices";
 
 /**
  * An empty arguments class for tools that do not require any parameters.
@@ -21,16 +20,6 @@ export class EmptyToolArgs {
  * @template TArgs - The strongly-typed arguments class for this tool
  */
 export abstract class Tool<TArgs extends object> {
-    public static readonly SESSION_ID_SCHEMA = z
-        .string()
-        .min(1)
-        .max(128)
-        .optional()
-        .describe(
-            "Penpot session to use. Optional when exactly one session is connected. " +
-                "If several sessions are listed in an error, ask the user to select one and pass its sessionId."
-        );
-
     private readonly logger = createLogger("Tool");
 
     /** monotonically increasing counter for unique tool execution IDs */
@@ -45,22 +34,9 @@ export abstract class Tool<TArgs extends object> {
      * Executes the tool with automatic validation and type safety.
      *
      * This method handles the unknown args from the MCP protocol,
-     * delegating to the type-safe implementation. A rollback reported by a
-     * plugin task during the execution puts a warning first in the response.
+     * delegating to the type-safe implementation.
      */
     async execute(args: unknown): Promise<ToolResponse> {
-        const [response, rollbacks] = await this.mcpServer.pluginBridge.rollbackNotices.collect(() =>
-            this.executeAndReport(args)
-        );
-        return RollbackNotices.withNotice(response, rollbacks);
-    }
-
-    /**
-     * Executes the tool logic, turning a failure into an error response.
-     *
-     * @param args - the tool arguments
-     */
-    private async executeAndReport(args: unknown): Promise<ToolResponse> {
         const executionId = ++Tool.executionCounter;
         try {
             let argsInstance: TArgs = args as TArgs;
@@ -76,9 +52,7 @@ export abstract class Tool<TArgs extends object> {
             return result;
         } catch (error) {
             this.logger.error("Tool execution #%d failed: %s; error: %s", executionId, this.getToolName(), error);
-            const response = new TextResponse(`Tool execution failed: ${String(error)}`);
-            response.isError = true;
-            return response;
+            return new TextResponse(`Tool execution failed: ${String(error)}`);
         }
     }
 

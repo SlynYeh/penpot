@@ -1,10 +1,6 @@
 import { ExecuteCodeTaskHandler } from "./task-handlers/ExecuteCodeTaskHandler";
 import { Task, TaskHandler } from "./TaskHandler";
 import { formatTaskError } from "./ErrorUtils";
-import { extractMinorVersion, isCompatibleVersion } from "./VersionCompatibility";
-import type { ContentRollbackEvent, PluginConnectionInit } from "../../common/src";
-import type { WorkspaceContext } from "@penpot/plugin-types";
-import { LocalStorageRollbackStore, RollbackLog, type RollbackStore } from "./RollbackLog";
 
 /**
  * indicates whether the plugin is running in an environment with the Penpot-integrated remote MCP server
@@ -13,46 +9,22 @@ import { LocalStorageRollbackStore, RollbackLog, type RollbackStore } from "./Ro
 const isIntegratedRemoteMcp = !!mcp;
 
 /**
- * the management API, which Penpot only exposes to plugins running with global scope;
- * null otherwise (e.g. in Penpot versions without global plugins)
+ * Extracts the major.minor.patch prefix from a version string.
+ *
+ * @param version - a version string starting with major.minor.patch
+ * @returns the major.minor.patch prefix, or the original string if it does not match
  */
-const management = typeof penpotMgmt === "undefined" ? null : penpotMgmt;
+function extractVersionPrefix(version: string): string {
+    const match = version.match(/^(\d+\.\d+\.\d+)/);
+    return match ? match[1] : version;
+}
 
-/**
- * the console of the plugin context, kept for task errors reported after the plugin is closed,
- * when the runtime has removed the `console` global
- */
-const pluginConsole = console;
-
-let uiInitialized = false;
+mcp?.setMcpStatus("connecting");
 
 /**
  * Registry of all available task handlers.
  */
 const taskHandlers: TaskHandler[] = [new ExecuteCodeTaskHandler()];
-
-/**
- * Rollbacks of rejected changes, reported to the MCP server with the next task response.
- * The ones not reported yet are kept in the plugin local storage of the open file, so a reload
- * of the tab or of the plugin does not lose them.
- */
-const rollbackLog = new RollbackLog(createRollbackStore());
-rollbackLog.listen();
-
-/**
- * Creates the store of the rollbacks not reported yet, for the open file.
- *
- * @returns the store, or undefined when no file is open or the local storage is unavailable
- */
-function createRollbackStore(): RollbackStore | undefined {
-    try {
-        const fileId = penpot.currentFile?.id;
-        return fileId ? new LocalStorageRollbackStore(penpot.localStorage, fileId) : undefined;
-    } catch (error) {
-        console.warn("Rollbacks are kept in memory only:", error);
-        return undefined;
-    }
-}
 
 // Open the plugin UI (main.ts)
 penpot.ui.open("Penpot MCP Plugin", `?theme=${penpot.theme}`, {
@@ -62,114 +34,42 @@ penpot.ui.open("Penpot MCP Plugin", `?theme=${penpot.theme}`, {
 } as any);
 
 // Register message handlers
-penpot.ui.onMessage<
-    | string
-    | {
-          id: string;
-          type?: string;
-          status?: string;
-          sessionId?: string;
-          task: string;
-          params: any;
-          rollbacks?: ContentRollbackEvent[];
-      }
->((message) => {
+penpot.ui.onMessage<string | { id: string; type?: string; status?: string; task: string; params: any }>((message) => {
     if (typeof message === "object" && message.type === "ui-initialized") {
-        uiInitialized = true;
         // Inform the UI about the operating mode
         penpot.ui.sendMessage({
             type: "mcp-mode",
             integratedRemoteMcp: isIntegratedRemoteMcp,
         });
         // Check Penpot version compatibility
-        const penpotVersionPrefix = penpot.version ? extractMinorVersion(penpot.version) : "<2.15"; // pre-2.15 versions don't have version info
-        const mcpVersionPrefix = extractMinorVersion(PENPOT_MCP_VERSION);
+        const penpotVersionPrefix = penpot.version ? extractVersionPrefix(penpot.version) : "<2.15"; // pre-2.15 versions don't have version info
+        const mcpVersionPrefix = extractVersionPrefix(PENPOT_MCP_VERSION);
         console.log(`Penpot version: ${penpotVersionPrefix}, MCP version: ${mcpVersionPrefix}`);
-        if (!isCompatibleVersion(penpotVersionPrefix, mcpVersionPrefix)) {
+        const isLocalPenpotVersion = penpotVersionPrefix == "0.0.0";
+        if (penpotVersionPrefix !== mcpVersionPrefix && !isLocalPenpotVersion) {
             penpot.ui.sendMessage({
                 type: "version-mismatch",
                 mcpVersion: mcpVersionPrefix,
                 penpotVersion: penpotVersionPrefix,
             });
         }
-        // connect only when requested in this tab
-        if (isIntegratedRemoteMcp && mcp?.isConnectionRequested()) {
+        // Initiate connection to remote MCP server (if enabled)
+        if (isIntegratedRemoteMcp) {
             penpot.ui.sendMessage({
                 type: "start-server",
                 url: mcp?.getServerUrl(),
                 token: mcp?.getToken(),
             });
         }
-    } else if (typeof message === "object" && message.type === "connection-metadata-request") {
-        const workspace = currentWorkspace();
-        if (message.sessionId) {
-            const initialization: PluginConnectionInit & { penpotUserSessionId?: string } = {
-                type: "initialize",
-                session: {
-                    sessionId: message.sessionId,
-                    fileId: workspace.fileId,
-                    fileName: workspace.fileName,
-                    workspaceState: workspace.status,
-                },
-                penpotUserSessionId: penpot.currentUser.sessionId,
-            };
-            penpot.ui.sendMessage(initialization);
-        }
-    } else if (typeof message === "object" && message.type === "context-request") {
-        sendWorkspaceContext();
-    } else if (typeof message === "object" && message.type === "unclaimed-rollbacks") {
-        // the server got these with a response that came too late: report them again
-        rollbackLog.restore(message.rollbacks ?? []);
     } else if (typeof message === "object" && message.type === "update-connection-status") {
-        mcp?.setMcpStatus(message.status || "unknown", message.sessionId);
+        mcp?.setMcpStatus(message.status || "unknown");
     } else if (typeof message === "object" && message.task && message.id) {
         // Handle plugin tasks submitted by the MCP server
         handlePluginTaskRequest(message).catch((error) => {
-            pluginConsole.error("Error in handlePluginTaskRequest:", error);
+            console.error("Error in handlePluginTaskRequest:", error);
         });
     }
 });
-
-/**
- * Provides the workspace metadata of this tab.
- * Without the management API, the metadata is derived from the open file.
- */
-function currentWorkspace(): WorkspaceContext {
-    if (management) {
-        return management.workspace;
-    }
-    const file = penpot.currentFile;
-    return {
-        status: file ? "ready" : "none",
-        fileId: file?.id ?? null,
-        fileName: file?.name ?? null,
-        teamId: null,
-    };
-}
-
-/** Sends the current workspace metadata without replacing the connection. */
-function sendWorkspaceContext(): void {
-    const workspace = currentWorkspace();
-    penpot.ui.sendMessage({
-        type: "context-update",
-        context: {
-            fileId: workspace.fileId,
-            fileName: workspace.fileName,
-            workspaceState: workspace.status,
-        },
-    });
-}
-
-management?.on("workspacechange", sendWorkspaceContext);
-
-/**
- * Whether the plugin runtime has closed this plugin.
- * Closing removes the plugin globals, which then read as undefined, but a task that was already
- * running goes on and fails at its next use of them.
- */
-function isPluginClosed(): boolean {
-    return typeof penpot === "undefined";
-}
 
 /**
  * Handles plugin task requests received from the MCP server via WebSocket.
@@ -178,7 +78,7 @@ function isPluginClosed(): boolean {
  */
 async function handlePluginTaskRequest(request: { id: string; task: string; params: any }): Promise<void> {
     console.log("Executing plugin task:", request.task, request.params);
-    const task = new Task(request.id, request.task, request.params, rollbackLog);
+    const task = new Task(request.id, request.task, request.params);
 
     // Find the appropriate handler
     const handler = taskHandlers.find((h) => h.isApplicableTo(task));
@@ -197,10 +97,6 @@ async function handlePluginTaskRequest(request: { id: string; task: string; para
 
             console.log("Task handled successfully:", task);
         } catch (error) {
-            if (isPluginClosed()) {
-                // no way to answer: the MCP server fails the task when the plugin connection closes
-                return;
-            }
             console.error("Error handling task:", error);
             task.sendError(`Error handling task: ${formatTaskError(error)}`);
         }
@@ -217,7 +113,6 @@ if (mcp) {
         });
     });
     mcp.on("connect", async () => {
-        if (!uiInitialized) return;
         penpot.ui.sendMessage({
             type: "start-server",
             url: mcp?.getServerUrl(),

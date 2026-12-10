@@ -410,7 +410,7 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 **Files:**
 - Modify: `frontend/src/app/util/embed/assistant.cljs`（新增两个公开纯函数 + 私有 `evict-overflow!`；`save-session-id!` 的 opts 增加 `:max-files` 并在写入后淘汰）
-- Test: `frontend/test/frontend_tests/util_embed_assistant_test.cljs`（新增 6 个 deftest）
+- Test: `frontend/test/frontend_tests/util_embed_assistant_test.cljs`（新增 9 个 deftest：6 个淘汰 + Task 2 复审遗留的 touch 写失败钉死 + 2 个后续审查的边界/容错钉死）
 
 - [ ] **Step 1: 写失败测试**
 
@@ -492,16 +492,16 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
     (t/is (= "s-new" (assistant/load-saved-session-id "p1" "new" storage)))))
 
 (t/deftest save-session-id-survives-a-failing-eviction
-  (let [items   #js {}
-        storage #js {"getItem"    (fn [k] (unchecked-get items k))
-                     "setItem"    (fn [k v] (unchecked-set items k v))
-                     "removeItem" (fn [_] (throw (js/Error. "boom")))}]
-    (unchecked-set items "penpot-assistant-session:p1:a" (js/JSON.stringify #js {"sid" "s-a" "ts" 100}))
-    (unchecked-set items "penpot-assistant-session:p1:b" (js/JSON.stringify #js {"sid" "s-b" "ts" 200}))
+  (let [removed (atom 0)
+        storage (fake-local-storage)]
+    (unchecked-set storage "removeItem"
+                   (fn [_] (swap! removed inc) (throw (js/Error. "boom"))))
+    (.setItem storage "penpot-assistant-session:p1:a" (js/JSON.stringify #js {"sid" "s-a" "ts" 100}))
+    (.setItem storage "penpot-assistant-session:p1:b" (js/JSON.stringify #js {"sid" "s-b" "ts" 200}))
     (t/is (nil? (assistant/save-session-id! "p1" "new" "s-new" {:max-files 1 :storage storage})))
-    (t/is (= "s-new" (unchecked-get items "penpot-assistant-session:p1:new"))
-          "the write itself succeeded")
-    (t/is (= "s-a" (unchecked-get items "penpot-assistant-session:p1:a"))
+    (t/is (= 1 @removed) "the eviction was entered and failed on its first key")
+    (t/is (= "s-new" (assistant/load-saved-session-id "p1" "new" storage)))
+    (t/is (= "s-b" (assistant/load-saved-session-id "p1" "b" storage))
           "the failing pass abandoned the rest until the next save")))
 
 ;; Task 2 review follow-up: a touch whose WRITE fails (quota-like)
@@ -562,8 +562,10 @@ Expected: FAIL/ERROR——`select-evict-keys`、`collect-entries` 未知 var；`
 
 (defn- evict-overflow!
   "Drops the oldest session entries of `profile-id` so that at most
-  the sanitized `max-files` remain. Silent on any storage failure: an
-  eviction that cannot run only leaves an overfull cache behind."
+  the sanitized `max-files` READABLE entries remain — unreadable
+  corrupt values are skipped by the scan and stay until their own
+  file saves again. Silent on any storage failure: a failure
+  mid-pass abandons the rest of the eviction until the next save."
   [profile-id max-files storage]
   (try
     (doseq [k (-> (collect-entries storage
@@ -581,7 +583,8 @@ Expected: FAIL/ERROR——`select-evict-keys`、`collect-entries` 未知 var；`
   "Remembers `session-id` as the current session of the (profile, file)
   pair, as a JSON entry carrying a fresh timestamp, then evicts the
   oldest entries of the same profile beyond `:max-files` (sanitized;
-  the just written entry has the freshest timestamp and survives).
+  assuming a monotonic clock, the just written entry has the
+  freshest timestamp and survives).
   Blank and non string ids are ignored. Never throws: a quota or
   privacy failure only loses the memory, the live session is
   unaffected. The optional opts map carries `:max-files` and

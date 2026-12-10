@@ -383,42 +383,49 @@
                      ;; opts map below so each path stays readable.
                      on-restored!
                      (fn [_]
-                       (assistant/touch-session-id!
-                        (mf/ref-val profile-id-ref)
-                        (mf/ref-val file-id-ref))
                        (when-not @cancelled?
-                         (reset! session-id* saved-id))
-                       (ready! sdk tools))
+                         (assistant/touch-session-id!
+                          (mf/ref-val profile-id-ref)
+                          (mf/ref-val file-id-ref))
+                         (reset! session-id* saved-id)
+                         (ready! sdk tools)))
 
                      on-failed!
                      (fn [cause]
                        (log/wrn :hint
                                 "assistant: could not restore the last session, starting a new one"
                                 :cause cause)
-                       (assistant/clear-saved-session-id!
-                        (mf/ref-val profile-id-ref)
-                        (mf/ref-val file-id-ref))
+                       ;; every side effect sits behind the cancelled?
+                       ;; guard: after teardown the SDK global may
+                       ;; already belong to the next tab instance, so a
+                       ;; fallback would clobber its restored session
+                       ;; and a clear would drop a live entry; a bad id
+                       ;; left behind self-heals on the next entry
                        (when-not @cancelled?
-                         (reset! session-id* nil))
-                       (if-let [fallback! (:change-session-id! (fresh-sdk-tools))]
-                         (try (fallback! "")
-                              (catch :default cause
-                                (log/wrn :hint
-                                         "assistant: could not arm a new session after a failed restore"
-                                         :cause cause)))
-                         (log/wrn :hint
-                                  "assistant: no SDK changeSessionId available after a failed restore"))
-                       ;; ready! arms the UI on both the restored and
-                       ;; the fallback path, exactly once
-                       (ready! sdk tools))
+                         (assistant/clear-saved-session-id!
+                          (mf/ref-val profile-id-ref)
+                          (mf/ref-val file-id-ref))
+                         (reset! session-id* nil)
+                         (if-let [fallback! (:change-session-id! (fresh-sdk-tools))]
+                           (try (fallback! "")
+                                (catch :default cause
+                                  (log/wrn :hint
+                                           "assistant: could not arm a new session after a failed restore"
+                                           :cause cause)))
+                           (log/wrn :hint
+                                    "assistant: no SDK changeSessionId available after a failed restore"))
+                         ;; arms the UI whether or not a fresh session
+                         ;; could be armed, exactly once
+                         (ready! sdk tools)))
 
                      on-exhausted!
                      (fn []
                        (log/wrn :hint
-                                "assistant: the changeSessionId tool never showed up, keeping the cache and starting a fresh session")
+                                "assistant: the changeSessionId tool never showed up, keeping the cache and starting a fresh session"
+                                :attempts assistant/restore-max-attempts)
                        (when-not @cancelled?
-                         (reset! session-id* nil))
-                       (ready! sdk tools))]
+                         (reset! session-id* nil)
+                         (ready! sdk tools)))]
                  (if (nil? saved-id)
                    (ready! sdk tools)
                    (vreset! restore-cancel
@@ -426,11 +433,22 @@
                              {:tools!     (fn [] (:change-session-id! (fresh-sdk-tools)))
                               :schedule!  js/setTimeout
                               :cancel!    js/clearTimeout
+                              ;; :ready! below is the UTIL callback
+                              ;; "tool found", not the component's ready!
                               :ready!     (fn [change!]
-                                            (-> (try (adopt-sdk-result (change! saved-id))
-                                                     (catch :default cause (p/rejected cause)))
-                                                (p/then on-restored!)
-                                                (p/catch on-failed!)))
+                                            ;; p/handle so only a real
+                                            ;; rejection of the CALL
+                                            ;; reaches on-failed! — an
+                                            ;; error thrown by
+                                            ;; on-restored! must not
+                                            ;; clear the cache or re-arm
+                                            (p/handle
+                                             (try (adopt-sdk-result (change! saved-id))
+                                                  (catch :default cause (p/rejected cause)))
+                                             (fn [value error]
+                                               (if error
+                                                 (on-failed! error)
+                                                 (on-restored! value)))))
                               :exhausted! on-exhausted!})))))
 
              init-and-render!
@@ -451,7 +469,8 @@
                        (p/then (fn [_]
                                  (adopt-sdk-result (.render sdk mount-dom-id))))
                        (p/then (fn [_]
-                                 (restore-and-ready! sdk)))
+                                 (when-not @cancelled?
+                                   (restore-and-ready! sdk))))
                        (p/catch
                         (fn [cause]
                           (log/err :hint "assistant: SDK initialization failed" :cause cause)

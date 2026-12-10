@@ -1092,9 +1092,9 @@
     (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage storage})))
     (t/is (= 1 @calls) "the write was attempted and its failure contained")))
 
-;; The config knob's default must never drift from the util layer's
-;; contract anchor: three literals (config.cljs x2, default-max-files)
-;; are pinned by this one line.
+;; The config knob's evaluated default must never drift from the util
+;; layer's contract anchor (the pos-int? else-branch literal is not
+;; exercised at def time; this pins the path the component relies on).
 (t/deftest config-default-matches-the-contract-anchor
   (t/is (= assistant/default-max-files cf/x-front-session-cache-max-files)))
 

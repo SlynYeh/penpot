@@ -385,7 +385,7 @@
         (cancel! scheduled)))))
 
 ;; -------------------------------------------------------------------------
-;; v2: session memory (localStorage) and history list formatting.
+;; v2/v3: session memory (localStorage) and history list formatting.
 ;; Pure key building / parsing lives here so the exact contracts stay
 ;; unit-testable; the localStorage IO is nil-safe and injectable (an
 ;; injected storage must expose getItem/setItem/removeItem and support
@@ -409,6 +409,52 @@
   []
   (try (unchecked-get ug/window "localStorage")
        (catch :default _ nil)))
+
+(def default-max-files
+  "The session cache keeps at most this many distinct files' last
+  sessions per profile when no other bound is configured. Contract
+  anchor: unit tested."
+  20)
+
+(defn sanitize-max-files
+  "Normalizes a configured cache bound into a usable positive integer:
+  nil, non integers and non positive values fall back to
+  `default-max-files`, everything else passes through. Public so the
+  fallback contract stays unit-testable; every save consumer runs its
+  configured bound through this."
+  [value]
+  (if (pos-int? value)
+    value
+    default-max-files))
+
+(defn parse-stored-entry
+  "Parses a raw session-storage value into `{:sid string :ts positive
+  number}` or nil when unusable. The v3 format is a JSON object with
+  the fixed keys `sid` and `ts`; a value that parses as a JSON object
+  but does not carry a non-blank string sid and a positive ts is
+  corrupt and yields nil (the next save overwrites it). Anything that
+  does not parse as a JSON object — the v2 plain session-id strings —
+  is read as the legacy `{:sid raw :ts 0}` shape so an upgrade keeps
+  restoring, and the zero timestamp makes legacy entries evicted
+  first. Public so the exact contracts stay unit-testable."
+  [raw]
+  (when (and (string? raw) (not (str/blank? raw)))
+    (let [parsed (try (js/JSON.parse raw) (catch :default _ nil))]
+      (if (object? parsed)
+        (let [sid (obj/get parsed "sid")
+              ts  (obj/get parsed "ts")]
+          (if (and (string? sid)
+                   (not (str/blank? sid))
+                   (number? ts)
+                   (pos? ts))
+            {:sid sid :ts ts}
+            ;; a JSON object without a usable sid/ts is corrupt, not
+            ;; legacy: the next save overwrites it
+            nil))
+        ;; anything else — the v2 plain session-id strings, junk like
+        ;; "[1,2]" or truncated JSON — restores as a ts-0 legacy entry,
+        ;; evicted first and self-clearing on a failed restore
+        {:sid raw :ts 0}))))
 
 (defn load-saved-session-id
   "Returns the remembered session id for the (profile, file) pair, or
@@ -459,7 +505,9 @@
 
 (defn touch-session-id!
   "Refreshes the timestamp of the remembered session of the (profile,
-  file) pair, keeping the stored sid; a no-op when nothing is stored.
+  file) pair, keeping the stored sid; a no-op when nothing (or nothing
+  usable — a corrupt entry) is stored, and a legacy plain-string entry
+  is rewritten as JSON in place.
   Touching never adds a key, so no eviction ever runs because of it.
   Never throws. The optional opts map carries `:storage`."
   ([profile-id file-id]
@@ -472,52 +520,6 @@
          (when-let [{:keys [sid]} entry]
            (.setItem storage key (encode-stored-entry {:sid sid :ts (js/Date.now)}))))
        (catch :default _ nil)))))
-
-(def default-max-files
-  "The session cache keeps at most this many distinct files' last
-  sessions per profile when no other bound is configured. Contract
-  anchor: unit tested."
-  20)
-
-(defn sanitize-max-files
-  "Normalizes a configured cache bound into a usable positive integer:
-  nil, non integers and non positive values fall back to
-  `default-max-files`, everything else passes through. Public so the
-  fallback contract stays unit-testable; every save consumer runs its
-  configured bound through this."
-  [value]
-  (if (pos-int? value)
-    value
-    default-max-files))
-
-(defn parse-stored-entry
-  "Parses a raw session-storage value into `{:sid string :ts positive
-  number}` or nil when unusable. The v3 format is a JSON object with
-  the fixed keys `sid` and `ts`; a value that parses as a JSON object
-  but does not carry a non-blank string sid and a positive ts is
-  corrupt and yields nil (the next save overwrites it). Anything that
-  does not parse as a JSON object — the v2 plain session-id strings —
-  is read as the legacy `{:sid raw :ts 0}` shape so an upgrade keeps
-  restoring, and the zero timestamp makes legacy entries evicted
-  first. Public so the exact contracts stay unit-testable."
-  [raw]
-  (when (and (string? raw) (not (str/blank? raw)))
-    (let [parsed (try (js/JSON.parse raw) (catch :default _ nil))]
-      (if (object? parsed)
-        (let [sid (obj/get parsed "sid")
-              ts  (obj/get parsed "ts")]
-          (if (and (string? sid)
-                   (not (str/blank? sid))
-                   (number? ts)
-                   (pos? ts))
-            {:sid sid :ts ts}
-            ;; a JSON object without a usable sid/ts is corrupt, not
-            ;; legacy: the next save overwrites it
-            nil))
-        ;; anything else — the v2 plain session-id strings, junk like
-        ;; "[1,2]" or truncated JSON — restores as a ts-0 legacy entry,
-        ;; evicted first and self-clearing on a failed restore
-        {:sid raw :ts 0}))))
 
 ;; -------------------------------------------------------------------------
 ;; v2: host SDK tools surface extraction. Lives here (not in the UI

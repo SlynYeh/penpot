@@ -193,6 +193,11 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
   // 不设则该键不传给 SDK(SDK 用自身默认欢迎语)。对应 docker env
   // PENPOT_X_FRONT_WELCOME_RENDER(值需加引号):
   globalThis.penpotXFrontWelcomeRender = "<div style='text-align:center'>你好，我是 <b>Penpot Dev</b> 助手</div>";
+  // 可选的助手会话缓存上限: 每个 profile 记忆最近 N 个文档的最后会话(LRU,
+  // 超限淘汰最旧)。默认 20, 非正整数/无法解析的值回退 20。对应 docker env
+  // PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES(由 nginx-entrypoint.sh 校验后追加
+  // 赋值, 优先级更高)。本地联调需要时取消下一行注释:
+  // globalThis.penpotXFrontSessionCacheMaxFiles = 20;
 })();
 
 (function () {

@@ -346,6 +346,20 @@
         (when-not (str/blank? value)
           value)))))
 
+(def x-front-session-cache-max-files
+  "Upper bound on how many distinct files' last assistant sessions the
+   tab remembers per profile: an LRU cap, the oldest file's entry is
+   evicted on overflow. Configured via
+   `penpotXFrontSessionCacheMaxFiles` in resources/config.js (docker:
+   `PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES`). Unparseable or non
+   positive values fall back to the default of 20; consumers sanitize
+   the bound again downstream. Only meaningful together with
+   `penpotXFrontSdk`."
+  (let [parsed (d/parse-integer (obj/get global "penpotXFrontSessionCacheMaxFiles") 20)]
+    (if (pos-int? parsed)
+      parsed
+      20)))
+
 (defn parse-beginner-guide-videos
   "Turns `penpotBeginnerGuideVideos` into a {id url} map. Blank or non-string
    values are dropped so a missing URL falls through to the modal placeholder.

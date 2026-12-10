@@ -31,6 +31,7 @@
   (:require
    [app.common.logging :as log]
    [app.common.time :as ct]
+   [app.common.transit :as transit]
    [app.util.embed :as embed]
    [app.util.globals :as ug]
    [app.util.object :as obj]
@@ -146,6 +147,20 @@
             unique))
     []))
 
+(def quick-operation-render-html
+  "The static markup `quickOperationRender` hands to the host SDK: the
+  selection chip, always rendered hidden with an empty title. This is
+  the reset state, not a display decision — visibility and the title
+  text are owned by the component's DOM sync layer, which rewrites
+  every `.penpot-selection` inside the assistant mount whenever the
+  selection changes (the SDK may insert this markup again at any
+  re-render).
+  `fill=\"none\" stroke=\"currentColor\"` must be inline because the
+  CSS module `.icon` class has a hashed name a static string cannot
+  reference; without it the icon renders as a solid black shape.
+  Contract anchor: unit tested character for character."
+  "<div class=\"penpot-selection\" style=\"display:none\"><div class=\"penpot-selection-icon\"><svg width=\"1em\" height=\"1em\" class=\"icon-move\" fill=\"none\" stroke=\"currentColor\"><use href=\"#icon-move\"></use></svg></div><div class=\"penpot-selection-title\">选中的图层：</div></div>")
+
 (defn build-init-config
   "Builds the config object handed to the host SDK `init` method from
   the locally resolved init values — the environment configured
@@ -164,6 +179,12 @@
   `showWelcomeName` is not configurable and always false. `getIdToken`
   re-reads the sessionStorage on every call (the host may refresh the
   token; it must write it back to EBEE_USER_KEY, Penpot never pulls it).
+  `quickOperationRender` is not optional and not configurable either:
+  it is always provided as a zero-arg fn returning a promise that
+  resolves to `quick-operation-render-html` — the selection chip,
+  statically hidden with an empty title; the SDK inserts it as markup
+  and the component's DOM sync layer owns visibility and the title
+  text.
   Nothing else is passed through: additional SDK config keys are added
   by adding an environment variable, not by a generic channel.
   `load-id-token!` is injectable (defaults to `load-id-token`) so the
@@ -187,6 +208,11 @@
                     "showWelcomeName" false
                     "getIdToken" (fn [] (p/resolved (load-id-token!)))
                     "defaultSkillName" skill-name
+                    ;; Always provided by contract: the SDK inserts this
+                    ;; markup hidden with an empty title; visibility and
+                    ;; the title text are the DOM sync layer's job.
+                    "quickOperationRender"
+                    (fn [] (p/resolved quick-operation-render-html))
                     "layoutType" "domMount"
                     ;; The host SDK docs spell this hook two different
                     ;; ways; set both to the same fn.
@@ -629,6 +655,181 @@
          (when-let [{:keys [sid]} entry]
            (.setItem storage key (encode-stored-entry {:sid sid :ts (js/Date.now)}))))
        (catch :default _ nil)))))
+
+;; -------------------------------------------------------------------------
+;; v3: selection context injection — the model-side protocol text and
+;; the incremental cache the component persists per conversation. The
+;; cache itself lives in the component layer: everything here is pure,
+;; takes the current state as arguments and returns the next state, so
+;; the whole contract stays unit-testable.
+;; -------------------------------------------------------------------------
+
+(def unsaved
+  "The session-id sentinel for conversations the host has not named
+  yet: it is the session part of the selection-context cache key the
+  component uses for a brand new conversation, until
+  `ai:createNewSession` delivers the real id and
+  `migrate-selection-context` moves the entry over. Normalization
+  anchor: `selection-context-key` sends every nil / blank / non-string
+  session id here. Public so the component can refer to it as
+  `assistant/unsaved`."
+  ::unsaved)
+
+(defn sdk-session-id
+  "Resolves which conversation an outgoing message belongs to, from
+  the values the host SDK hands over to the before-send hook. `arg` is
+  the hook's SECOND javascript argument (the SDK may pass a plain
+  string, an object carrying a `sessionId` field, or nothing) and
+  `message` is the message object itself (`{contents: [...],
+  sessionId}`). The first non-blank string wins — `arg` as a string,
+  then `arg`'s `sessionId`, then the message's `sessionId` — with
+  surrounding whitespace trimmed; nil, blank / whitespace-only and
+  non-string values are unusable and resolve through to the next
+  source, and when neither side provides one the result is nil (the
+  caller falls back to the session id it tracks and finally to
+  `unsaved` — that chain lives in the component, not here). Nil-safe
+  on ordinary values (nil arg, nil message, non-object message).
+  Exists so the selection-context cache key lands on the right
+  conversation: a wrong key would make the model miss context it was
+  never sent. Public so the resolution order stays unit-testable."
+  [arg message]
+  (letfn [(usable [value]
+            (when (string? value)
+              (let [value (str/trim value)]
+                (when-not (str/blank? value)
+                  value))))]
+    (or (usable arg)
+        (usable (when (object? arg)
+                  (obj/get arg "sessionId")))
+        (usable (when (object? message)
+                  (obj/get message "sessionId"))))))
+
+(defn selection-context-key
+  "Builds the key the component stores the selection-context cache
+  under: `[file-id session-id]`, the file dimension keeping the
+  conversations of different designs apart. The file part is always
+  stringified; a non-blank string session id passes through as is and
+  every nil / blank / non-string id — a conversation the host has not
+  named yet — normalizes to `unsaved`. Public so the exact key shape
+  stays unit-testable."
+  [file-id session-id]
+  [(str file-id)
+   (if (and (string? session-id)
+            (not (str/blank? session-id)))
+     session-id
+     unsaved)])
+
+(defn- strip-shape
+  "The transit payload of one selected layer: the shape without the
+  subtree (`:shapes`) and the text-layout derived cache
+  (`:position-data`). `into {}` re-roots the map so the custom
+  `~#shape` transit tag never fires. Private: exercised through
+  `selection-context`."
+  [shape]
+  (into {} (dissoc shape :shapes :position-data)))
+
+(defn selection-context
+  "Builds the model-side selection context: the fixed, never localized
+  Chinese protocol text appended to each assistant message plus the
+  next incremental cache the component must persist once the send is
+  confirmed (it decides when). Input opts:
+
+   :cache    {shape-id -> stripped-shape-map} — what was already sent
+             in this conversation (nil / {} = nothing sent yet)
+   :objects  {shape-id -> shape} — the CURRENT page objects map (nil
+             behaves as {})
+   :selected coll of processed ids (uuids or strings), any order
+   :encode   optional (fn [stripped-shape] -> string), defaults to
+             app.common.transit/encode-str
+
+  A stripped shape drops the subtree and the text-layout derived
+  cache (`strip-shape`): any difference in what remains resends the
+  whole layer (no field-level patches). Ids without an entry in
+  :objects are ignored, duplicates collapse and the kept ids are
+  sorted by their string form so the output is stable. Cache ids no
+  longer selected are invalidated and tagged 取消选中 (still on the
+  current page) or 已删除 (gone); they are dropped from :next-cache,
+  which holds exactly the current selection. When the context is
+  exactly what was sent before (non-empty cache, nothing changed,
+  nothing invalidated) the text collapses to the header + id line
+  with the 数据未变化 suffix; otherwise the paragraphs come in the
+  fixed order new/updated, unchanged, invalidated, empty ones
+  omitted. Lines are joined with \\n — no trailing newline. Errors
+  from :encode propagate: the caller wraps the whole call in a
+  try/catch and logs. Public so the protocol text stays an anchor:
+  unit tested character for character."
+  [{:keys [cache objects selected encode]
+    :or {encode transit/encode-str}}]
+  (let [objects     (or objects {})
+        cache       (or cache {})
+        selected    (->> selected
+                         (filter #(contains? objects %))
+                         (distinct)
+                         (sort-by str))
+        stripped    (into {} (map (fn [id] [id (strip-shape (get objects id))]))
+                          selected)
+        changed     (filterv #(not= (get stripped %) (get cache %))
+                             selected)
+        unchanged   (filterv #(= (get stripped %) (get cache %))
+                             selected)
+        invalidated (->> (keys cache)
+                         (remove (set selected))
+                         (sort-by str)
+                         (mapv (fn [id]
+                                 (str id
+                                      (if (contains? objects id)
+                                        "（取消选中）"
+                                        "（已删除）")))))
+        settled?    (and (seq cache)
+                         (empty? changed)
+                         (empty? invalidated))
+        id-line     (str "当前选中的图层ID："
+                         (if (seq selected)
+                           (str/join ", " (map str selected))
+                           "无")
+                         (when settled?
+                           "（数据未变化，沿用前文）"))
+        changed-lines (mapcat (fn [id]
+                                (let [shape (get objects id)]
+                                  [(str "- 图层ID：" id)
+                                   (str "  父节点ID：" (:parent-id shape))
+                                   (str "  Transit："
+                                        (encode (get stripped id)))]))
+                              changed)
+        lines       (vec
+                     (concat ["[当前选区]" id-line]
+                             (when (seq changed)
+                               (into ["本轮新增/更新的图层数据："]
+                                     changed-lines))
+                             (when (and (not settled?) (seq unchanged))
+                               [(str "数据未变化、沿用前文的图层："
+                                     (str/join ", " (map str unchanged)))])
+                             (when (seq invalidated)
+                               [(str "已失效的选区数据（请忽略之前提供的这些图层数据）："
+                                     (str/join ", " invalidated))])))]
+    {:text       (str/join "\n" lines)
+     :next-cache stripped}))
+
+(defn migrate-selection-context
+  "Moves the selection-context cache entry of `from-key` to `to-key`
+  over the whole cache map the component keeps
+  (`{[file-id session-id] {shape-id -> stripped-shape}}`): the moved
+  entry REPLACES any existing `to-key` entry (the unsaved conversation
+  is the most recent one, it wins) and the `from-key` slot is dropped.
+  A cache without the `from-key` entry, a nil cache and a self-move
+  (`from-key` = `to-key`) return `cache` unchanged — the identical
+  object — and every other key is untouched. Pure: the component calls
+  it when `ai:createNewSession` or a session change delivers the real
+  session id for a conversation tracked under `unsaved`. Public so the
+  migration contract stays unit-testable."
+  [cache from-key to-key]
+  (if (and (some? cache)
+           (not= from-key to-key)
+           (contains? cache from-key))
+    (-> cache
+        (assoc to-key (get cache from-key))
+        (dissoc from-key))
+    cache))
 
 ;; -------------------------------------------------------------------------
 ;; v2: host SDK tools surface extraction. Lives here (not in the UI

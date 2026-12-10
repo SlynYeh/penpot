@@ -6,6 +6,7 @@
 
 (ns frontend-tests.util-embed-assistant-test
   (:require
+   [app.common.transit :as transit]
    [app.config :as cf]
    [app.util.embed.assistant :as assistant]
    [app.util.object :as obj]
@@ -1413,3 +1414,517 @@
 (t/deftest sdk-forward-events-contract
   (t/is (= ["ai:connectX" "ai:tokenError" "ai:changeSession" "ai:createNewSession"]
            (vec assistant/sdk-forward-events))))
+
+;;; -------------------------------------------------------------------------
+;;; v3: selection context injection — chip markup, cache keys, the
+;;; incremental protocol text and the cache migration. The model-side
+;;; protocol strings are anchors: every scenario pins the text character
+;;; for character through an injected :encode; the real Transit encoder
+;;; gets one dedicated round-trip test.
+;;; -------------------------------------------------------------------------
+
+(defn- sel-shape
+  "A minimal current-page shape map for the selection tests: `id`,
+  `shape-name` and `parent-id` — the fields every pinned string below
+  references — plus `:type` so the stripped shape is never empty."
+  [id shape-name parent-id]
+  {:id id :name shape-name :parent-id parent-id :type :rect})
+
+(defn- sel-encode
+  "The injected encoder of the exact-string tests: deterministic,
+  name-derived and short enough to read inside a pinned string."
+  [shape]
+  (str "T:" (:name shape)))
+
+;; --- quick-operation-render-html (the selection chip) ---------------------
+
+(t/deftest quick-operation-render-html-is-the-static-hidden-chip
+  (let [html assistant/quick-operation-render-html]
+    (t/is (string? html))
+    ;; the exact markup, character for character (the host SDK inserts
+    ;; it via innerHTML)
+    (t/is (= "<div class=\"penpot-selection\" style=\"display:none\"><div class=\"penpot-selection-icon\"><svg width=\"1em\" height=\"1em\" class=\"icon-move\" fill=\"none\" stroke=\"currentColor\"><use href=\"#icon-move\"></use></svg></div><div class=\"penpot-selection-title\">选中的图层：</div></div>"
+             html))
+    (t/is (some? (re-find #"display:none" html)))
+    (t/is (some? (re-find #"class=\"penpot-selection\"" html)))
+    (t/is (some? (re-find #"penpot-selection-title" html)))
+    (t/is (some? (re-find #"#icon-move" html)))
+    ;; the inline svg attributes: the CSS module `.icon` class has a
+    ;; hashed name a static string cannot reference, without them the
+    ;; icon renders as a solid black shape
+    (t/is (some? (re-find #"fill=\"none\" stroke=\"currentColor\"" html)))
+    (t/is (some? (re-find #"选中的图层：" html)) "the empty title")
+    (t/is (nil? (re-find #"\n" html)) "one compact line, no newlines")))
+
+(t/deftest build-init-config-always-provides-quick-operation-render
+  (doseq [config [(assistant/build-init-config
+                   {:id-token "tok" :app-name "app"
+                    :agent-id "agent" :skill-name "skill"}
+                   (:hooks (recording-hooks)))
+                  (assistant/build-init-config
+                   {:id-token "tok" :app-name "app"
+                    :agent-id "agent" :skill-name "skill"
+                    :platform-env "uat"
+                    :prompts (assistant/parse-prompts "a")
+                    :welcome-render "<div/>"}
+                   (:hooks (recording-hooks)))]]
+    (t/is (true? (.hasOwnProperty config "quickOperationRender")))
+    (t/is (fn? (obj/get config "quickOperationRender")))))
+
+(t/deftest build-init-config-quick-operation-render-resolves-to-the-chip
+  (t/async done
+    (let [config (assistant/build-init-config
+                  {:id-token "tok" :app-name "app"
+                   :agent-id "agent" :skill-name "skill"}
+                  (:hooks (recording-hooks)))
+          render (obj/get config "quickOperationRender")]
+      (t/is (fn? render))
+      (if (fn? render)
+        (p/then (render)
+                (fn [html]
+                  (t/is (= assistant/quick-operation-render-html html))
+                  (done)))
+        (done)))))
+
+;; --- selection-context-key / unsaved --------------------------------------
+
+(t/deftest selection-context-key-builds-the-cache-key
+  (t/is (= ["file-1" "session-1"]
+           (assistant/selection-context-key "file-1" "session-1")))
+  ;; the file part is always stringified (uuid file ids included)
+  (t/is (= ["8ba143c8-13ff-48f7-8851-d0d062ad2be1" "session-1"]
+           (assistant/selection-context-key
+            #uuid "8ba143c8-13ff-48f7-8851-d0d062ad2be1" "session-1"))))
+
+(t/deftest selection-context-key-normalizes-the-session-id-to-unsaved
+  ;; nil / blank / non-string session ids are conversations the host
+  ;; has not named yet: they all land on the ::unsaved sentinel
+  (t/is (= ["file-1" assistant/unsaved]
+           (assistant/selection-context-key "file-1" nil)))
+  (t/is (= ["file-1" assistant/unsaved]
+           (assistant/selection-context-key "file-1" "")))
+  (t/is (= ["file-1" assistant/unsaved]
+           (assistant/selection-context-key "file-1" "   ")))
+  (t/is (= ["file-1" assistant/unsaved]
+           (assistant/selection-context-key "file-1" 42))))
+
+(t/deftest selection-context-key-equal-inputs-equal-keys
+  (t/is (= (assistant/selection-context-key "f1" "s1")
+           (assistant/selection-context-key "f1" "s1")))
+  (t/is (not= (assistant/selection-context-key "f1" "s1")
+              (assistant/selection-context-key "f1" "s2")))
+  (t/is (not= (assistant/selection-context-key "f1" "s1")
+              (assistant/selection-context-key "f2" "s1"))))
+
+(t/deftest unsaved-is-the-namespace-keyword-sentinel
+  ;; pins the literal: the component refers to `assistant/unsaved`, the
+  ;; normalization contract writes it as `::unsaved`
+  (t/is (= :app.util.embed.assistant/unsaved assistant/unsaved)))
+
+;; --- sdk-session-id (before-send hook resolution) -------------------------
+
+(t/deftest sdk-session-id-string-arg-wins
+  ;; the SDK may pass the session id as the hook's second argument, as
+  ;; a plain string; it wins over the message field
+  (t/is (= "s-arg"
+           (assistant/sdk-session-id "s-arg"
+                                     (js-obj "sessionId" "s-msg"))))
+  ;; an object arg's sessionId wins over the message's too
+  (t/is (= "s-arg2"
+           (assistant/sdk-session-id #js {"sessionId" "s-arg2"}
+                                     (js-obj "sessionId" "s-msg")))))
+
+(t/deftest sdk-session-id-falls-through-to-the-message-field
+  ;; an absent / blank / unusable arg resolves through to the message's
+  ;; own sessionId ({contents: [...], sessionId})
+  (doseq [arg [nil "" "   " 42 true #js {}]]
+    (t/is (= "s-msg" (assistant/sdk-session-id arg (js-obj "sessionId" "s-msg")))
+          (str "arg: " (pr-str arg))))
+  ;; an object arg with an unusable sessionId falls through as well
+  (t/is (= "s-msg"
+           (assistant/sdk-session-id #js {"sessionId" ""}
+                                     (js-obj "sessionId" "s-msg")))))
+
+(t/deftest sdk-session-id-returns-nil-when-nothing-is-usable
+  ;; nil means "no usable id anywhere": the caller then falls back to
+  ;; the session it tracks and finally to ::unsaved (that chain lives
+  ;; in the component, not here)
+  (t/is (nil? (assistant/sdk-session-id nil (js-obj "contents" #js []))))
+  (t/is (nil? (assistant/sdk-session-id nil #js {})))
+  (t/is (nil? (assistant/sdk-session-id #js {} #js {})))
+  (t/is (nil? (assistant/sdk-session-id nil nil))))
+
+(t/deftest sdk-session-id-trims-whitespace
+  (t/is (= "s-1" (assistant/sdk-session-id "  s-1  " nil)))
+  (t/is (= "s-2" (assistant/sdk-session-id nil (js-obj "sessionId" "  s-2  "))))
+  ;; whitespace-only is unusable, not a short id
+  (t/is (nil? (assistant/sdk-session-id "   " (js-obj "sessionId" "   ")))))
+
+(t/deftest sdk-session-id-ignores-non-string-ids
+  (doseq [id [42 true false #js {"x" 1}]]
+    (t/is (nil? (assistant/sdk-session-id nil (js-obj "sessionId" id)))
+          (str "sessionId: " (pr-str id)))))
+
+(t/deftest sdk-session-id-accepts-nil-arg-and-nil-message
+  (t/is (nil? (assistant/sdk-session-id nil nil)))
+  (t/is (= "s-arg" (assistant/sdk-session-id "s-arg" nil))))
+
+;; --- selection-context (the model-side protocol) --------------------------
+
+(t/deftest selection-context-first-message-sends-the-full-selection
+  (let [{:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache {}
+          :objects {"a" (sel-shape "a" "A" "pa")}
+          :selected ["a"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a\n"
+                  "本轮新增/更新的图层数据：\n"
+                  "- 图层ID：a\n"
+                  "  父节点ID：pa\n"
+                  "  Transit：T:A")
+             text))
+    (t/is (= {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}}
+             next-cache))))
+
+(t/deftest selection-context-sorts-the-selection-by-id-string
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "b" (sel-shape "b" "B" "pb")
+                    "c" (sel-shape "c" "C" "pc")}
+          :selected ["c" "a" "b"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a, b, c\n"
+                  "本轮新增/更新的图层数据：\n"
+                  "- 图层ID：a\n"
+                  "  父节点ID：pa\n"
+                  "  Transit：T:A\n"
+                  "- 图层ID：b\n"
+                  "  父节点ID：pb\n"
+                  "  Transit：T:B\n"
+                  "- 图层ID：c\n"
+                  "  父节点ID：pc\n"
+                  "  Transit：T:C")
+             text)))
+  ;; the sort is by the STRING form, so "10" sorts before "9"
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {}
+          :objects {"10" (sel-shape "10" "ten" "p")
+                    "9" (sel-shape "9" "nine" "p")}
+          :selected ["9" "10"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：10, 9\n"
+                  "本轮新增/更新的图层数据：\n"
+                  "- 图层ID：10\n"
+                  "  父节点ID：p\n"
+                  "  Transit：T:ten\n"
+                  "- 图层ID：9\n"
+                  "  父节点ID：p\n"
+                  "  Transit：T:nine")
+             text))))
+
+(t/deftest selection-context-settled-selection-sends-only-the-id-line
+  ;; the context is exactly what was sent before: the text collapses to
+  ;; header + id line with the suffix, no other paragraph
+  (let [cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}}
+        {:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache cache
+          :objects {"a" (sel-shape "a" "A" "pa")}
+          :selected ["a"]
+          :encode sel-encode})]
+    (t/is (= "[当前选区]\n当前选中的图层ID：a（数据未变化，沿用前文）"
+             text))
+    (t/is (= cache next-cache))))
+
+(t/deftest selection-context-new-layer-joins-the-new-paragraph
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "b" (sel-shape "b" "B" "pb")}
+          :selected ["a" "b"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a, b\n"
+                  "本轮新增/更新的图层数据：\n"
+                  "- 图层ID：b\n"
+                  "  父节点ID：pb\n"
+                  "  Transit：T:B\n"
+                  "数据未变化、沿用前文的图层：a")
+             text))))
+
+(t/deftest selection-context-edited-layer-is-resent
+  ;; any difference after stripping resends the whole layer
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}
+                  "b" {:id "b" :name "B" :parent-id "pb" :type :rect}}
+          :objects {"a" (sel-shape "a" "A2" "pa")
+                    "b" (sel-shape "b" "B" "pb")}
+          :selected ["a" "b"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a, b\n"
+                  "本轮新增/更新的图层数据：\n"
+                  "- 图层ID：a\n"
+                  "  父节点ID：pa\n"
+                  "  Transit：T:A2\n"
+                  "数据未变化、沿用前文的图层：b")
+             text))))
+
+(t/deftest selection-context-deselected-layer-goes-to-the-invalidated-list
+  ;; the object is still on the page: 取消选中
+  (let [{:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}
+                  "b" {:id "b" :name "B" :parent-id "pb" :type :rect}}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "b" (sel-shape "b" "B" "pb")}
+          :selected ["a"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a\n"
+                  "数据未变化、沿用前文的图层：a\n"
+                  "已失效的选区数据（请忽略之前提供的这些图层数据）：b（取消选中）")
+             text))
+    (t/is (= {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}}
+             next-cache))))
+
+(t/deftest selection-context-deleted-layer-is-tagged-deleted
+  ;; the object is gone from the page: 已删除
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}
+                  "x" {:id "x" :name "X" :parent-id "px" :type :rect}}
+          :objects {"a" (sel-shape "a" "A" "pa")}
+          :selected ["a"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a\n"
+                  "数据未变化、沿用前文的图层：a\n"
+                  "已失效的选区数据（请忽略之前提供的这些图层数据）：x（已删除）")
+             text))))
+
+(t/deftest selection-context-nothing-selected-empty-cache
+  (let [{:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache {}
+          :objects {"a" (sel-shape "a" "A" "pa")}
+          :selected []
+          :encode sel-encode})]
+    (t/is (= "[当前选区]\n当前选中的图层ID：无" text))
+    (t/is (= {} next-cache))))
+
+(t/deftest selection-context-nothing-selected-invalidates-the-whole-cache
+  (let [{:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}
+                  "b" {:id "b" :name "B" :parent-id "pb" :type :rect}}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "b" (sel-shape "b" "B" "pb")}
+          :selected []
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：无\n"
+                  "已失效的选区数据（请忽略之前提供的这些图层数据）：a（取消选中）, b（取消选中）")
+             text))
+    (t/is (= {} next-cache))))
+
+(t/deftest selection-context-invalidated-entries-split-deleted-and-deselected
+  ;; a cache entry still in :objects reads as a deselection, one that
+  ;; vanished from the page reads as a deletion
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}
+                  "x" {:id "x" :name "X" :parent-id "px" :type :rect}
+                  "y" {:id "y" :name "Y" :parent-id "py" :type :rect}}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "x" (sel-shape "x" "X" "px")}
+          :selected []
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：无\n"
+                  "已失效的选区数据（请忽略之前提供的这些图层数据）：a（取消选中）, x（取消选中）, y（已删除）")
+             text))))
+
+(t/deftest selection-context-normalizes-the-processed-selection
+  ;; ids without an entry in :objects are ignored, duplicates collapse
+  ;; and the kept ids are sorted by their string form
+  (let [{:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache {}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "b" (sel-shape "b" "B" "pb")}
+          :selected ["ghost" "b" "a" "b"]
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a, b\n"
+                  "本轮新增/更新的图层数据：\n"
+                  "- 图层ID：a\n"
+                  "  父节点ID：pa\n"
+                  "  Transit：T:A\n"
+                  "- 图层ID：b\n"
+                  "  父节点ID：pb\n"
+                  "  Transit：T:B")
+             text))
+    (t/is (= #{"a" "b"} (set (keys next-cache))))))
+
+(t/deftest selection-context-strips-subtree-and-position-data
+  (let [seen   (atom nil)
+        encode (fn [shape] (reset! seen shape) (str "T:" (:name shape)))
+        {:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache {}
+          :objects {"a" (assoc (sel-shape "a" "A" "pa")
+                               :shapes [{:id "child"}]
+                               :position-data {:p 1})}
+          :selected ["a"]
+          :encode encode})]
+    ;; what reaches the encoder and what lands in the cache is the
+    ;; stripped shape, never the raw one
+    (t/is (nil? (:shapes @seen)))
+    (t/is (nil? (:position-data @seen)))
+    (t/is (= "A" (:name @seen)))
+    (t/is (nil? (:shapes (get next-cache "a"))))
+    (t/is (nil? (:position-data (get next-cache "a"))))
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：a\n"
+                  "本轮新增/更新的图层数据：\n"
+                  "- 图层ID：a\n"
+                  "  父节点ID：pa\n"
+                  "  Transit：T:A")
+             text))))
+
+(t/deftest selection-context-next-cache-holds-exactly-the-selection
+  (let [{:keys [next-cache]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}
+                  "x" {:id "x" :name "X" :parent-id "px" :type :rect}}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "b" (sel-shape "b" "B" "pb")}
+          :selected ["a" "b"]
+          :encode sel-encode})]
+    ;; the invalidated x is dropped, the new b is added
+    (t/is (= {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}
+              "b" {:id "b" :name "B" :parent-id "pb" :type :rect}}
+             next-cache))))
+
+(t/deftest selection-context-subtree-only-changes-are-not-a-change
+  ;; :shapes / :position-data are excluded from the comparison, so a
+  ;; shape whose only edits are those fields stays "unchanged"
+  (let [cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}}
+        {:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache cache
+          :objects {"a" (assoc (sel-shape "a" "A" "pa")
+                               :shapes [{:id "moved-child"}]
+                               :position-data {:p 2})}
+          :selected ["a"]
+          :encode sel-encode})]
+    (t/is (= "[当前选区]\n当前选中的图层ID：a（数据未变化，沿用前文）"
+             text))
+    (t/is (= cache next-cache))))
+
+(t/deftest selection-context-accepts-nil-cache-and-nil-objects
+  ;; nil cache / nil objects behave as empty maps
+  (let [{:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache nil :objects nil :selected ["a"] :encode sel-encode})]
+    (t/is (= "[当前选区]\n当前选中的图层ID：无" text))
+    (t/is (= {} next-cache)))
+  ;; with no objects map at all every cached id reads as deleted
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}}
+          :objects nil
+          :selected []
+          :encode sel-encode})]
+    (t/is (= (str "[当前选区]\n"
+                  "当前选中的图层ID：无\n"
+                  "已失效的选区数据（请忽略之前提供的这些图层数据）：a（已删除）")
+             text))))
+
+(t/deftest selection-context-real-transit-encoder-round-trips
+  ;; the production path: no :encode injected, the default
+  ;; app.common.transit/encode-str runs and the Transit line decodes
+  ;; back to the stripped shape
+  (let [{:keys [text next-cache]}
+        (assistant/selection-context
+         {:cache {}
+          :objects {"a" (assoc (sel-shape "a" "图层A" "pa")
+                               :shapes [{:id "child"}]
+                               :position-data {:p 1})}
+          :selected ["a"]})
+        transit-line (some #(when (re-find #"^  Transit：" %) %)
+                           (if (string? text) (re-seq #"[^\n]+" text) []))]
+    (t/is (some? transit-line) "the Transit line is present")
+    (when (string? transit-line)
+      (let [encoded (subs transit-line (count "  Transit："))
+            decoded (transit/decode-str encoded)]
+        (t/is (pos? (count encoded)) "the Transit payload is non-blank")
+        (t/is (map? decoded))
+        (t/is (= "图层A" (:name decoded)))
+        (t/is (= "pa" (:parent-id decoded)))
+        (t/is (= :rect (:type decoded)))
+        (t/is (nil? (:shapes decoded)))
+        (t/is (nil? (:position-data decoded)))
+        (t/is (= (get next-cache "a") decoded))))))
+
+(t/deftest selection-context-text-uses-bare-newline-joins
+  ;; paragraphs are joined with \n only: no trailing newline, no \r
+  (let [{:keys [text]}
+        (assistant/selection-context
+         {:cache {"a" {:id "a" :name "A" :parent-id "pa" :type :rect}}
+          :objects {"a" (sel-shape "a" "A" "pa")
+                    "b" (sel-shape "b" "B" "pb")}
+          :selected ["a" "b"]
+          :encode sel-encode})]
+    (t/is (nil? (re-find #"\n$" text)) "no trailing newline")
+    (t/is (nil? (re-find #"\r" text)) "no carriage returns")
+    ;; header + id line + paragraph header + 3 layer lines + unchanged
+    ;; = 7 lines, 6 bare \n joins
+    (t/is (= 6 (count (re-seq #"\n" text))))))
+
+;; --- migrate-selection-context ---------------------------------------------
+
+(t/deftest migrate-selection-context-moves-the-entry
+  (let [cache {["f" assistant/unsaved] {"a" {:id "a"}}
+               ["f" "other"] {"b" {:id "b"}}}
+        result (assistant/migrate-selection-context
+                cache ["f" assistant/unsaved] ["f" "s1"])]
+    (t/is (= {"a" {:id "a"}} (get result ["f" "s1"])))
+    (t/is (nil? (get result ["f" assistant/unsaved])) "the old slot is gone")
+    (t/is (= {"b" {:id "b"}} (get result ["f" "other"]))
+          "unrelated keys untouched")))
+
+(t/deftest migrate-selection-context-nothing-to-move-returns-unchanged
+  (let [cache {["f" "s1"] {"a" {:id "a"}}}]
+    (t/is (identical? cache
+                      (assistant/migrate-selection-context
+                       cache ["f" "missing"] ["f" "s1"])))))
+
+(t/deftest migrate-selection-context-overwrites-the-destination
+  ;; the unsaved conversation is the most recent one, it wins
+  (let [cache {["f" assistant/unsaved] {"new" {:id "new"}}
+               ["f" "s1"] {"old" {:id "old"}}}
+        result (assistant/migrate-selection-context
+                cache ["f" assistant/unsaved] ["f" "s1"])]
+    (t/is (= {"new" {:id "new"}} (get result ["f" "s1"])))
+    (t/is (nil? (get result ["f" assistant/unsaved])))))
+
+(t/deftest migrate-selection-context-same-key-is-a-no-op
+  (let [cache {["f" "s1"] {"a" {:id "a"}}}]
+    (t/is (identical? cache
+                      (assistant/migrate-selection-context
+                       cache ["f" "s1"] ["f" "s1"])))))
+
+(t/deftest migrate-selection-context-nil-cache
+  (t/is (nil? (assistant/migrate-selection-context
+               nil ["f" assistant/unsaved] ["f" "s1"]))))

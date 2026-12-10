@@ -456,6 +456,51 @@
         ;; evicted first and self-clearing on a failed restore
         {:sid raw :ts 0}))))
 
+(defn select-evict-keys
+  "Given a vector of `{:key k :ts t}` entries, returns the keys to
+  delete so at most `max-files` survive: the NEWEST entries (highest
+  ts) are kept and the oldest overflow beyond them goes. Equal
+  timestamps keep their input order (the index travels along as an
+  explicit tiebreak, so the result never depends on the sort
+  stability of the engine). `max-files` is assumed sanitized.
+  Public so the selection contract stays unit-testable."
+  [entries max-files]
+  (let [sorted (->> entries
+                    (map-indexed (fn [i entry] (assoc entry :ord i)))
+                    (sort-by (juxt :ts :ord)))
+        overflow (- (count sorted) max-files)]
+    (if (pos? overflow)
+      (mapv :key (take overflow sorted))
+      [])))
+
+(defn collect-entries
+  "Enumerates the storage keys starting with `prefix` and parses each
+  value into a `{:key k :sid s :ts t}` map. Keys the prefix does not
+  match are skipped BEFORE any read (this also keeps foreign keys out
+  of the parse), and values that parse into nothing usable are
+  skipped. Public so the enumeration contract stays unit-testable."
+  [storage prefix]
+  (into []
+        (comp (filter (fn [k] (and (string? k) (str/starts-with? k prefix))))
+              (keep (fn [k]
+                      (when-let [entry (try (parse-stored-entry (.getItem storage k))
+                                            (catch :default _ nil))]
+                        {:key k :sid (:sid entry) :ts (:ts entry)}))))
+        (js/Object.keys storage)))
+
+(defn- evict-overflow!
+  "Drops the oldest session entries of `profile-id` so that at most
+  the sanitized `max-files` remain. Silent on any storage failure: an
+  eviction that cannot run only leaves an overfull cache behind."
+  [profile-id max-files storage]
+  (try
+    (doseq [k (-> (collect-entries storage
+                                   (str session-storage-prefix
+                                        ":" (str profile-id) ":"))
+                  (select-evict-keys (sanitize-max-files max-files)))]
+      (.removeItem storage k))
+    (catch :default _ nil)))
+
 (defn load-saved-session-id
   "Returns the remembered session id for the (profile, file) pair, or
   nil when nothing (or nothing usable) is stored. Reads both the v3
@@ -477,21 +522,25 @@
 
 (defn save-session-id!
   "Remembers `session-id` as the current session of the (profile, file)
-  pair, as a JSON entry carrying a fresh timestamp. Blank and non
-  string ids are ignored. Never throws: a quota or privacy failure
-  only loses the memory, the live session is unaffected. The optional
-  opts map carries `:storage` (defaults to the window localStorage);
-  it grows a `:max-files` bound in the next step."
+  pair, as a JSON entry carrying a fresh timestamp, then evicts the
+  oldest entries of the same profile beyond `:max-files` (sanitized;
+  the just written entry has the freshest timestamp and survives).
+  Blank and non string ids are ignored. Never throws: a quota or
+  privacy failure only loses the memory, the live session is
+  unaffected. The optional opts map carries `:max-files` and
+  `:storage`."
   ([profile-id file-id session-id]
    (save-session-id! profile-id file-id session-id {}))
-  ([profile-id file-id session-id {:keys [storage]
-                                   :or {storage (resolve-session-storage)}}]
+  ([profile-id file-id session-id {:keys [max-files storage]
+                                   :or {max-files default-max-files
+                                        storage (resolve-session-storage)}}]
    (when (and (some? storage)
               (string? session-id)
               (not (str/blank? session-id)))
      (try (.setItem storage
                     (session-storage-key profile-id file-id)
                     (encode-stored-entry {:sid session-id :ts (js/Date.now)}))
+          (evict-overflow! profile-id max-files storage)
           (catch :default _ nil)))))
 
 (defn clear-saved-session-id!

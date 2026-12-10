@@ -894,6 +894,80 @@
     (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage storage})))
     (t/is (pos? @calls) "the throwing storage was actually reached")))
 
+;; --- LRU eviction ---------------------------------------------------------
+
+(t/deftest select-evict-keys-drops-the-oldest-beyond-the-limit
+  (let [entries [{:key "a" :ts 300}
+                 {:key "b" :ts 100}
+                 {:key "c" :ts 200}]]
+    (t/is (= [] (assistant/select-evict-keys entries 3)))
+    (t/is (= [] (assistant/select-evict-keys entries 4)))
+    (t/is (= ["b"] (assistant/select-evict-keys entries 2)))
+    (t/is (= ["b" "c"] (assistant/select-evict-keys entries 1)))))
+
+(t/deftest select-evict-keys-keeps-order-on-ties
+  (let [entries [{:key "first" :ts 100}
+                 {:key "second" :ts 100}
+                 {:key "third" :ts 100}]]
+    (t/is (= ["first"] (assistant/select-evict-keys entries 2))
+          "equal timestamps evict in input order")))
+
+(t/deftest collect-entries-parses-prefixed-keys-only
+  (let [storage (fake-local-storage)]
+    (.setItem storage "penpot-assistant-session:p1:f1"
+              (js/JSON.stringify #js {"sid" "s1" "ts" 100}))
+    (.setItem storage "penpot-assistant-session:p2:f1"
+              (js/JSON.stringify #js {"sid" "s2" "ts" 200}))
+    (.setItem storage "penpot-assistant-session:p1:f2" "legacy")
+    (.setItem storage "some-unrelated-key" "x")
+    (t/is (= [{:key "penpot-assistant-session:p1:f1" :sid "s1" :ts 100}
+              {:key "penpot-assistant-session:p1:f2" :sid "legacy" :ts 0}]
+             (assistant/collect-entries storage "penpot-assistant-session:p1:"))
+          "only the profile prefix, legacy read as ts 0")))
+
+(t/deftest save-session-id-evicts-the-oldest-beyond-max-files
+  (let [storage (fake-local-storage)]
+    (.setItem storage "penpot-assistant-session:p1:old"
+              (js/JSON.stringify #js {"sid" "s-old" "ts" 100}))
+    (.setItem storage "penpot-assistant-session:p1:mid"
+              (js/JSON.stringify #js {"sid" "s-mid" "ts" 200}))
+    (assistant/save-session-id! "p1" "new" "s-new" {:max-files 2 :storage storage})
+    (t/is (nil? (.getItem storage "penpot-assistant-session:p1:old"))
+          "the oldest entry was evicted")
+    (t/is (= "s-mid" (assistant/load-saved-session-id "p1" "mid" storage)))
+    (t/is (= "s-new" (assistant/load-saved-session-id "p1" "new" storage)))))
+
+(t/deftest save-session-id-evicts-legacy-zero-ts-first
+  (let [storage (fake-local-storage)]
+    (.setItem storage "penpot-assistant-session:p1:legacy" "legacy-sid")
+    (.setItem storage "penpot-assistant-session:p1:newer"
+              (js/JSON.stringify #js {"sid" "s-newer" "ts" 100}))
+    (assistant/save-session-id! "p1" "newest" "s-newest"
+                                {:max-files 2 :storage storage})
+    (t/is (nil? (.getItem storage "penpot-assistant-session:p1:legacy"))
+          "the ts-0 legacy entry is evicted before any new-format entry")))
+
+(t/deftest eviction-respects-the-profile-prefix
+  (let [storage (fake-local-storage)]
+    (.setItem storage "penpot-assistant-session:p2:keep"
+              (js/JSON.stringify #js {"sid" "s-p2" "ts" 1}))
+    (.setItem storage "penpot-assistant-session:p1:old"
+              (js/JSON.stringify #js {"sid" "s-p1" "ts" 100}))
+    (assistant/save-session-id! "p1" "new" "s-new" {:max-files 1 :storage storage})
+    (t/is (= "s-p2" (assistant/load-saved-session-id "p2" "keep" storage))
+          "another profile's entry is never evicted")))
+
+;; Task 2 复审遗留：touch 的两步 IO 中，写失败（quota 类）也必须被容住
+;; （现有容错测试都在 getItem 就抛，从未到达 setItem；此测试当前即为绿，
+;; 是防回归的契约钉死，不是 RED 驱动）
+(t/deftest touch-session-id-contains-a-failing-write
+  (let [calls   (atom 0)
+        storage #js {"getItem"    (fn [_] (js/JSON.stringify #js {"sid" "s1" "ts" 1}))
+                     "setItem"    (fn [_ _] (swap! calls inc) (throw (js/Error. "boom")))
+                     "removeItem" (fn [_] nil)}]
+    (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage storage})))
+    (t/is (= 1 @calls) "the write was attempted and its failure contained")))
+
 ;; --- parse-stored-entry / sanitize-max-files ------------------------------
 
 (t/deftest parse-stored-entry-reads-the-json-format

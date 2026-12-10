@@ -361,7 +361,8 @@
   ~4.5s. Returns a cancel fn that stops any pending schedule
   (idempotent). All of `read!`, `ready!`, `exhausted!`, `schedule!`
   and `cancel!` are injectable so the whole contract stays
-  unit-testable."
+  unit-testable; `schedule!` must be provided. This is also the
+  shared poll driver behind `start-restore-wait!`."
   [{:keys [read! ready! exhausted! schedule! cancel!
            max-attempts poll-ms]
     :or {max-attempts id-token-max-attempts
@@ -403,18 +404,19 @@
   max-attempts-th CHECK still yields nothing, calls `exhausted!`
   without scheduling again. The same poll driver as
   start-token-wait!, with the restore cadence defaults
-  (restore-poll-ms / restore-max-attempts). Everything is injectable;
-  returns a cancel fn (idempotent)."
+  (restore-poll-ms / restore-max-attempts). `schedule!` must be
+  provided; everything else is injectable. Returns a cancel fn
+  (idempotent)."
   [{:keys [tools! ready! exhausted! schedule! cancel! max-attempts poll-ms]
     :or {max-attempts restore-max-attempts
          poll-ms      restore-poll-ms
          cancel!      (constantly nil)}}]
   (start-token-wait!
-   {:read!       tools!
-    :ready!      ready!
-    :exhausted!  exhausted!
-    :schedule!   schedule!
-    :cancel!     cancel!
+   {:read!        tools!
+    :ready!       ready!
+    :exhausted!   exhausted!
+    :schedule!    schedule!
+    :cancel!      cancel!
     :max-attempts max-attempts
     :poll-ms      poll-ms}))
 

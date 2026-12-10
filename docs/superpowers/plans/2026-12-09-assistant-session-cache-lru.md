@@ -1093,6 +1093,27 @@ AI-assisted-by: GLM-5.3-Flash
 Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ```
 
+#### Task 6 修订（2026-12-10 质量审查，代码以本块为准）
+
+v3 修复竞态后激活了 v2 的死路径——`on-failed!` 无防护的清缓存/fallback 会在
+teardown 后落到**下一届** SDK 实例上。最终语义（已入 commit `:bug: Guard the
+restore outcome handlers against teardown`）：
+
+1. **三个 outcome handler 的全部副作用都在 `(when-not @cancelled? …)` 内**
+   （log 除外，保持可诊断）；坏 id 不清也能下次自愈。
+2. **`init-and-render!` 的 `(p/then (fn [_] (restore-and-ready! sdk)))` 加
+   `(when-not @cancelled? …)`**——teardown 后不再起悬空轮询。
+3. **`:ready!` 接线改用 `(p/handle call-p (fn [value error] …))`**（promesa，
+   本仓 render_viewer_wasm.cljs 先例）：只有对 CALL 的真实 reject 才进
+   `on-failed!`，成功 handler 内抛错不会误清缓存/二次 arming。
+4. 措辞：`on-failed!` 尾注释改「whether or not a fresh session could be
+   armed」；exhausted 日志补 `:attempts assistant/restore-max-attempts`；
+   轮询接线上方加一行注释区分 util 的 `:ready!`（工具找到）与组件 `ready!`
+   （UI armed）；drift-pin 测试注释改述「evaluated default」。
+5. 遗留（记录不实施）：restore 全程透传开始时 extract 的 `tools`/`sdk` 快照
+   （spec §1 既定选择，当前 SDK 下假想）；组件 ：307-310 处预存 fmt 漂移由
+   Task 8 的 fmt 统一处理。
+
 ---
 
 ### Task 7: `nginx-entrypoint.sh` 数字变量 + `docker-compose.yaml` 注释示例

@@ -55,7 +55,11 @@ assistant tab 的 v2 会话记忆（本分支已实现）：
   [{:keys [tools! ready! exhausted! schedule! cancel! max-attempts poll-ms]}])
 ```
 
-组件层 `restore-and-ready!` 重写为三分支：
+组件层 `restore-and-ready!` 重写为三分支（结果分派最终提取为 util 层
+`settle-restore!`——`p/handle` + `::restored` 成功哨兵判别，五个 async 契约测试
+覆盖 resolve/真实 reject/falsy reason/同步 throw/成功 handler 抛错，
+commit `138034878c`；组件侧三个 outcome handler 的全部副作用置于
+`cancelled?` 防护内）：
 
 | 情形 | 行为 |
 |---|---|
@@ -136,7 +140,7 @@ assistant tab 的 v2 会话记忆（本分支已实现）：
 | 层 | 改动 |
 |---|---|
 | `docker/images/docker-compose.yaml` | x-front 注释块加 `# PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES: "20"` 及一行说明 |
-| `docker/images/files/nginx-entrypoint.sh` | 单独处理（与字符串变量不同，数字不带引号）：env 值须匹配 `^[1-9][0-9]*$`，通过则追加 `globalThis.penpotXFrontSessionCacheMaxFiles = <n>;`；不通过 stderr 告警并跳过（保 config.js / app.config 默认 20） |
+| `docker/images/files/nginx-entrypoint.sh` | 单独处理（与字符串变量不同，数字不带引号）：env 值须匹配 `^[1-9][0-9]{0,5}$`（至多六位——超长数字串会被 JS 浮点化，22 位值会塌缩成 cap=1），通过则追加 `globalThis.penpotXFrontSessionCacheMaxFiles = <n>;`；不通过 stderr 告警（`%q` 显示原值）并跳过（保 config.js / app.config 默认 20） |
 | `docker/images/files/config.js` | 运维侧注释块 + 显式默认行 20（按该文件惯例；2026-12-10 Task 5 审查补充——此前三轮 knob 均双 config.js 同步，此文件不可漏。注：直接编辑该文件时小数会被 parseInt 截断取整，仅非正/无法解析回退 20） |
 | `frontend/resources/config.js` | 只加注释说明（取消注释可覆盖，docker 部署由 entrypoint 追加）；不写默认行——默认 20 在 app.config |
 | `frontend/src/app/config.cljs` | 新 def `x-front-session-cache-max-files`：`(d/parse-integer (obj/get global "penpotXFrontSessionCacheMaxFiles") 20)`，再夹一层正整数守卫（非正 → 20），docstring 说明语义（每 profile 上限、默认 20、非法回退） |

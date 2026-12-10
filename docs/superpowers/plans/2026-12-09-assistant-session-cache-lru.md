@@ -190,7 +190,8 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 > 注：本任务最终还包括三个审查 follow-up 补充测试与 docstring 扩充（legacy 原地转
 > JSON / touch 不增删键 / throwing 容错 + 真触达断言，commit `9cf1064f52` +
-> `e1928ca81b8`），不在下方 Step 清单内；下方代码样例已同步为最终版。
+> `e1928ca81b8`），不在下方 Step 清单内。下方样例未逐字跟踪 follow-up 演进
+> （如 touch 的最终 docstring 与 throwing-reached 断言），**以 HEAD 代码为准**。
 
 **Files:**
 - Modify: `frontend/src/app/util/embed/assistant.cljs`（替换 `load-saved-session-id` 与 `save-session-id!`，在 `clear-saved-session-id!` 后新增 `touch-session-id!`；本任务 `save` 尚不淘汰，`:max-files` 下个任务加）
@@ -1123,6 +1124,11 @@ restore outcome handlers against teardown`）：
 5. 遗留（记录不实施）：restore 全程透传开始时 extract 的 `tools`/`sdk` 快照
    （spec §1 既定选择，当前 SDK 下假想）；组件 ：307-310 处预存 fmt 漂移由
    Task 8 的 fmt 统一处理。
+6. **最终提取（终审 I-2，commit `138034878c`）**：`:ready!` 的判别链整体提取为
+   util 层 `settle-restore!`（`p/handle` + `::restored` 哨兵），组件仅委托；五个
+   `t/async` 测试钉死 resolve / 真实 reject（`identical?` 错误对象）/ falsy
+   reason（哨兵回归钉）/ 同步 throw / 成功 handler 抛错不入 `on-failed!`。
+   组件现无任何裸判别逻辑。
 
 ---
 
@@ -1150,7 +1156,7 @@ update_x_front_session_cache_max_files() {
   if [ -z "$raw" ]; then
     return;
   fi
-  local re='^[1-9][0-9]*$';
+  local re='^[1-9][0-9]{0,5}$';
   if [[ ! "$raw" =~ $re ]]; then
     printf 'nginx-entrypoint: PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES must be a positive integer (got %q); keeping the js/config.js default\n' "$raw" >&2;
     return;
@@ -1198,8 +1204,8 @@ update_x_front_session_cache_max_files /var/www/app/js/config.js
       # Optional (fork feature): how many distinct files' last assistant
       # sessions the tab remembers per profile — an LRU cap, the oldest
       # file's entry is evicted on overflow. Must be a plain positive
-      # integer (anything else is rejected with a warning, keeping the
-      # built-in default of 20).
+      # integer of at most six digits (anything else is rejected with a
+      # warning, keeping the built-in default of 20).
       # PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES: "20"
 ```
 
@@ -1305,19 +1311,22 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 
 ---
 
-#### Task 8 收尾记录（2026-12-10 实测）
+#### Task 8 收尾记录（2026-12-10 实测；数字为最终终审后状态）
 
-- 聚焦 ns：107/340 全绿（fmt 前后各一次）；全量 604/2777，失败恰为 3 个预存
-  （keymap ×2 + wasm 缺失环境下的 `initialized?` TypeError），无新增。
-- kondo：恰 3 个预存 error。**发现 `./scripts/lint` 预存怪癖**：`set -e` 下
-  common 的 2 个警告（kondo exit 2）令后续模块步骤断跑——需逐模块 lint
-  （frontend 3 err/52 warn、backend 0 err、exporter/library 干净）。
+- 聚焦 ns：**112/346** 全绿（含终审 I-2 的 5 个 settle-restore! async 测试）；
+  全量 **609/2783**，失败恰为 3 个预存（keymap ×2 + wasm 缺失环境下的
+  `initialized?` TypeError），无新增。
+- kondo：恰 3 个预存 error（frontend 54 个警告）。**发现 `./scripts/lint` 预存
+  怪癖**：`set -e` 下 common 的 2 个警告（kondo exit 2）令后续模块步骤断跑——
+  需逐模块 lint（backend 0 err、exporter/library 干净）。
 - fmt：check-fmt 列 17 个漂移文件，仅组件文件在任务范围内（预存
   `:open-chat-ready?` 对齐漂移）——按规则仅对范围内文件 `pnpm exec cljfmt fix`
   并单独提交（`68f5c464f4`，+3/-3）；16 个范围外预存漂移如实上报、未动。
-- 最终整体审查（opus）：Ready to merge；分支状态：本地领先
-  `origin/develop_20261209` 32、落后 2（远端独有 88cc880887 及其 merge），
-  合并模拟干净；`tools/detect-target-branch` → `develop_20261123`。
+- 终审两轮：首轮 "With fixes"（I-1 文档哨兵同步 + I-2 settle-restore! 提取为
+  合并条件，另折入 M-3 六位数上限）；补齐后终审裁定 **Yes, ready to merge**。
+- 分支状态：本地领先 `origin/develop_20261209` 35、落后 2（远端独有
+  88cc880887 及其 merge，合并模拟干净）；`tools/detect-target-branch` →
+  `develop_20261123`（fast-forwardable）。
 
 ## 手验清单（用户执行，agent 不主动开浏览器）
 

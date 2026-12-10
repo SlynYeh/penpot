@@ -817,6 +817,36 @@
     (t/is (nil? (assistant/save-session-id! "p" "f" "s" storage)))
     (t/is (nil? (assistant/clear-saved-session-id! "p" "f" storage)))))
 
+;; --- parse-stored-entry / sanitize-max-files ------------------------------
+
+(t/deftest parse-stored-entry-reads-the-json-format
+  (t/is (= {:sid "s1" :ts 1765000000000}
+           (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":1765000000000}"))))
+
+(t/deftest parse-stored-entry-reads-legacy-plain-strings
+  (t/is (= {:sid "legacy-session" :ts 0}
+           (assistant/parse-stored-entry "legacy-session"))))
+
+(t/deftest parse-stored-entry-rejects-unusable-values
+  (t/is (nil? (assistant/parse-stored-entry nil)))
+  (t/is (nil? (assistant/parse-stored-entry "")))
+  (t/is (nil? (assistant/parse-stored-entry "   ")))
+  ;; JSON that parses but carries no usable sid/ts is corrupt
+  (t/is (nil? (assistant/parse-stored-entry "{\"other\":1}")))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\"}")))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":0}")))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"\",\"ts\":5}")))
+  (t/is (nil? (assistant/parse-stored-entry "[1,2]"))))
+
+(t/deftest sanitize-max-files-falls-back-to-the-default
+  (t/is (= 20 (assistant/sanitize-max-files nil)))
+  (t/is (= 20 (assistant/sanitize-max-files 0)))
+  (t/is (= 20 (assistant/sanitize-max-files -3)))
+  (t/is (= 20 (assistant/sanitize-max-files "20")))
+  (t/is (= 20 (assistant/sanitize-max-files 2.5)))
+  (t/is (= 1 (assistant/sanitize-max-files 1)))
+  (t/is (= 30 (assistant/sanitize-max-files 30))))
+
 (t/deftest parse-sdk-timestamp-units
   ;; 13 digit numeric string -> epoch millis
   (let [date (assistant/parse-sdk-timestamp "1732012800000")]

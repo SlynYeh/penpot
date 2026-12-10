@@ -440,6 +440,50 @@
      (try (.removeItem storage (session-storage-key profile-id file-id))
           (catch :default _ nil)))))
 
+(def default-max-files
+  "The session cache keeps at most this many distinct files' last
+  sessions per profile when no other bound is configured. Contract
+  anchor: unit tested."
+  20)
+
+(defn sanitize-max-files
+  "Normalizes a configured cache bound into a usable positive integer:
+  nil, non integers and non positive values fall back to
+  `default-max-files`, everything else passes through. Public so the
+  fallback contract stays unit-testable; every save consumer runs its
+  configured bound through this."
+  [value]
+  (if (and (int? value) (pos? value))
+    value
+    default-max-files))
+
+(defn parse-stored-entry
+  "Parses a raw session-storage value into `{:sid string :ts positive
+  number}` or nil when unusable. The v3 format is a JSON object with
+  the fixed keys `sid` and `ts`; a value that parses as a JSON object
+  but does not carry a non-blank string sid and a positive ts is
+  corrupt and yields nil (the next save overwrites it). Anything that
+  does not parse as a JSON object — the v2 plain session-id strings —
+  is read as the legacy `{:sid raw :ts 0}` shape so an upgrade keeps
+  restoring, and the zero timestamp makes legacy entries evicted
+  first. Public so the exact contracts stay unit-testable."
+  [raw]
+  (when (and (string? raw) (pos? (count (str/trim raw))))
+    (let [parsed (try (js/JSON.parse raw) (catch :default _ nil))]
+      (cond
+        (object? parsed)
+        (let [sid (obj/get parsed "sid")
+              ts  (obj/get parsed "ts")]
+          (when (and (string? sid)
+                     (pos? (count sid))
+                     (number? ts)
+                     (pos? ts))
+            {:sid sid :ts ts}))
+
+        ;; valid JSON but not an object (arrays, scalars) is corrupt too
+        (nil? parsed)
+        {:sid raw :ts 0}))))
+
 ;; -------------------------------------------------------------------------
 ;; v2: host SDK tools surface extraction. Lives here (not in the UI
 ;; component) so the extraction contract stays unit-testable in node;

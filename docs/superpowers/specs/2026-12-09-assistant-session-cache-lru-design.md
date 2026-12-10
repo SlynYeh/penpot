@@ -62,7 +62,7 @@ assistant tab 的 v2 会话记忆（本分支已实现）：
 | 无缓存 sid | 直接 `ready!`（现状不变） |
 | 轮询到工具 → `change! saved-id` 成功 | `touch-session-id!`（刷 ts，见 §3）→ `session-id*` = saved-id → `ready!` |
 | `change!` reject | 清缓存 → fallback `change! ""` 起新会话（保留现状）→ `ready!` |
-| 轮询耗尽工具始终未出现 | **保留缓存**（工具状态未知 ≠ 已知坏 id），`session-id*` = nil，直接 `ready!`，下次进 tab 重试 |
+| 轮询耗尽工具始终未出现 | **保留缓存**（工具状态未知 ≠ 已知坏 id），`session-id*` = nil，直接 `ready!`，下次进 tab 重试（接受折衷：无 v2 工具面的 SDK 在有缓存的文档上每次进 tab 需等满 ~4.5s 轮询才就绪） |
 
 > 2026-12-10 审查注记：reject 路径现一律清缓存（瞬时故障如离线/5xx 也清，下次自愈）；
 > 且全部副作用置于 `cancelled?` 防护内（teardown 后不再触碰可能已易主的 SDK 全局）。

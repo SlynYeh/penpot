@@ -35,6 +35,8 @@ docker exec penpot-devenv-ws0-main bash -lc 'cd /home/penpot/penpot/frontend && 
 | `frontend/src/app/main/ui/workspace/sidebar/assistant.cljs` | 修改 | restore 轮询接线、save/touch 调用点、cleanup、docstring |
 | `docker/images/files/nginx-entrypoint.sh` | 修改 | 追加数字型赋值（正整数校验） |
 | `docker/images/docker-compose.yaml` | 修改 | 注释示例 |
+| `docker/images/files/config.js` | 修改 | 运维侧 config.js 注释块 + 默认行 20（Task 5 审查补充） |
+| `docs/UI/agent-intergration-v2-postMessage-event.md` | 修改 | env 清单行（Task 7） |
 
 不改 runner（新变量加在既有 ns）；不加 UI/i18n；不动 SDK 协议。
 
@@ -185,6 +187,10 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ---
 
 ### Task 2: 存储格式升级——save/load JSON 化 + `touch-session-id!` + fake storage 升级
+
+> 注：本任务最终还包括三个审查 follow-up 补充测试与 docstring 扩充（legacy 原地转
+> JSON / touch 不增删键 / throwing 容错 + 真触达断言，commit `9cf1064f52` +
+> `e1928ca81b8`），不在下方 Step 清单内；下方代码样例已同步为最终版。
 
 **Files:**
 - Modify: `frontend/src/app/util/embed/assistant.cljs`（替换 `load-saved-session-id` 与 `save-session-id!`，在 `clear-saved-session-id!` 后新增 `touch-session-id!`；本任务 `save` 尚不淘汰，`:max-files` 下个任务加）
@@ -1103,9 +1109,13 @@ restore outcome handlers against teardown`）：
    （log 除外，保持可诊断）；坏 id 不清也能下次自愈。
 2. **`init-and-render!` 的 `(p/then (fn [_] (restore-and-ready! sdk)))` 加
    `(when-not @cancelled? …)`**——teardown 后不再起悬空轮询。
-3. **`:ready!` 接线改用 `(p/handle call-p (fn [value error] …))`**（promesa，
-   本仓 render_viewer_wasm.cljs 先例）：只有对 CALL 的真实 reject 才进
-   `on-failed!`，成功 handler 内抛错不会误清缓存/二次 arming。
+3. **`:ready!` 接线改用 `(p/handle …)` + 成功哨兵**（promesa 的 `p/handle` 在
+   resolve/reject 时分别以 `[value nil]` / `[nil reason]` 回调且 reason **原样
+   透传**——无参 `reject()` 的 falsy reason 在纯 `(if error …)` 判别下会被误判
+   为成功，commit `145d038fcf` 修正）：链先 `(p/then (constantly ::restored))`
+   给成功打标，再 `(if (= value ::restored) (on-restored! nil)
+   (on-failed! error))`——任何 reject（含 falsy reason）都进 `on-failed!`，
+   成功 handler 内抛错不会误清缓存/二次 arming。
 4. 措辞：`on-failed!` 尾注释改「whether or not a fresh session could be
    armed」；exhausted 日志补 `:attempts assistant/restore-max-attempts`；
    轮询接线上方加一行注释区分 util 的 `:ready!`（工具找到）与组件 `ready!`
@@ -1294,6 +1304,20 @@ Co-Authored-By: Claude Code <noreply@anthropic.com>"
 向用户汇报：RED→GREEN 各任务结果、最终测试/lint/fmt 输出摘要、遗出手验项（进文档 A 切会话→重进恢复；第 21 个文档保存后 DevTools 查 `penpot-assistant-session:*` 键数与最旧被删；compose 配 30 生效、非法值回退 20）。**不 push**。
 
 ---
+
+#### Task 8 收尾记录（2026-12-10 实测）
+
+- 聚焦 ns：107/340 全绿（fmt 前后各一次）；全量 604/2777，失败恰为 3 个预存
+  （keymap ×2 + wasm 缺失环境下的 `initialized?` TypeError），无新增。
+- kondo：恰 3 个预存 error。**发现 `./scripts/lint` 预存怪癖**：`set -e` 下
+  common 的 2 个警告（kondo exit 2）令后续模块步骤断跑——需逐模块 lint
+  （frontend 3 err/52 warn、backend 0 err、exporter/library 干净）。
+- fmt：check-fmt 列 17 个漂移文件，仅组件文件在任务范围内（预存
+  `:open-chat-ready?` 对齐漂移）——按规则仅对范围内文件 `pnpm exec cljfmt fix`
+  并单独提交（`68f5c464f4`，+3/-3）；16 个范围外预存漂移如实上报、未动。
+- 最终整体审查（opus）：Ready to merge；分支状态：本地领先
+  `origin/develop_20261209` 32、落后 2（远端独有 88cc880887 及其 merge），
+  合并模拟干净；`tools/detect-target-branch` → `develop_20261123`。
 
 ## 手验清单（用户执行，agent 不主动开浏览器）
 

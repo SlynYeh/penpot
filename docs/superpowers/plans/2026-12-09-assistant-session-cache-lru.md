@@ -550,7 +550,8 @@ Expected: FAIL/ERROR——`select-evict-keys`、`collect-entries` 未知 var；`
   value into a `{:key k :sid s :ts t}` map. Keys the prefix does not
   match are skipped BEFORE any read (this also keeps foreign keys out
   of the parse), and values that parse into nothing usable are
-  skipped. Public so the enumeration contract stays unit-testable."
+  skipped. Public so the enumeration contract stays unit-testable.
+  `storage` must be non-nil (the private caller guarantees it)."
   [storage prefix]
   (into []
         (comp (filter (fn [k] (and (string? k) (str/starts-with? k prefix))))

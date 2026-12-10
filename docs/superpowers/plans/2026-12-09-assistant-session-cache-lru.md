@@ -1133,16 +1133,16 @@ update_x_front_session_cache_max_files() {
   # tab remembers per profile (an LRU cap; the oldest file's entry is
   # evicted on overflow). The value is interpolated into an UNQUOTED JS
   # numeric literal, so it MUST be a plain positive integer — anything
-  # else would corrupt js/config.js or disable the cap, and is rejected
-  # here with a warning, keeping the js/config.js / app.config default
-  # (20).
+  # else would corrupt js/config.js or silently change the cap, and is
+  # rejected here with a warning, keeping the js/config.js / app.config
+  # default (20).
   local raw="${PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES:-}";
   if [ -z "$raw" ]; then
     return;
   fi
   local re='^[1-9][0-9]*$';
   if [[ ! "$raw" =~ $re ]]; then
-    echo "nginx-entrypoint: PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES must be a positive integer; keeping the default (20)" >&2;
+    printf 'nginx-entrypoint: PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES must be a positive integer (got %q); keeping the js/config.js default\n' "$raw" >&2;
     return;
   fi
   printf 'globalThis.penpotXFrontSessionCacheMaxFiles = %s;\n' "$raw" >> "$1";
@@ -1231,6 +1231,20 @@ documents the knob.
 AI-assisted-by: GLM-5.3-Flash
 Co-Authored-By: Claude Code <noreply@anthropic.com>"
 ```
+
+#### Task 7 修订（2026-12-10 质量审查）
+
+- 实际提交为**四个文件**：entrypoint、`docker/images/files/config.js`（Task 5 审查
+  补充）、compose、以及 `docs/UI/agent-intergration-v2-postMessage-event.md` 的 env
+  清单行（标注「Penpot 内部，不传 SDK」；`agent-intergration.md` 无清单表格，按指示
+  跳过）——重跑本任务时勿按原 `git add` 列表漏掉前两者。
+- 质量审查折入（`:bug: Align the cache-knob warning …`）：告警措辞对齐兄弟函数
+  （"keeping the js/config.js default"，不再硬编码 20）、`%q` 显示原值、注释改为
+  "silently change the cap"（前端从不禁用，只会回退）、dev 侧 `frontend/resources/
+  config.js` 注释补截断说明（手术式分 hunk 提交，用户脏块不入）。
+- 复审实测：93 个对抗值 × 4 运行时（含 Alpine musl 生产底座）+ 真实镜像全量
+  entrypoint 运行，注入面气密；`30.5` 等小数被 strict 校验拒绝。
+- 手验遗留：真实镜像 build + compose 配 30 的浏览器端验证待用户执行。
 
 ---
 

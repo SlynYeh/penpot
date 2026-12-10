@@ -131,15 +131,16 @@ assistant tab 的 v2 会话记忆（本分支已实现）：
 | `docker/images/files/nginx-entrypoint.sh` | 单独处理（与字符串变量不同，数字不带引号）：env 值须匹配 `^[1-9][0-9]*$`，通过则追加 `window.penpotXFrontSessionCacheMaxFiles = <n>;`；不通过 stderr 告警并跳过（保 config.js / app.config 默认 20） |
 | `frontend/resources/config.js` | 只加注释说明（取消注释可覆盖，docker 部署由 entrypoint 追加）；不写默认行——默认 20 在 app.config |
 | `frontend/src/app/config.cljs` | 新 def `x-front-session-cache-max-files`：`(d/parse-integer (obj/get global "penpotXFrontSessionCacheMaxFiles") 20)`，再夹一层正整数守卫（非正 → 20），docstring 说明语义（每 profile 上限、默认 20、非法回退） |
-| 组件层 | `cf/x-front-session-cache-max-files` 透传给 2 个 save 调用点与新 touch 调用 |
+| 组件层 | `cf/x-front-session-cache-max-files` 透传给 2 个 save 调用点（touch 不触发淘汰，无需 max-files，组件以默认 storage 调用） |
 
 ### 5. 组件层接线（汇总）
 
 `sidebar/assistant.cljs`：
 
 - `restore-and-ready!` 按 §1 重写；新增 `restore-cancel` volatile 参与卸载清理；
-- `on-new-session!` / `on-select-session!` / `create-session-handler` 三个 save 调用
-  点加 `{:max-files cf/x-front-session-cache-max-files}`；
+- `on-select-session!` / `create-session-handler` 两个 save 调用点加
+  `{:max-files cf/x-front-session-cache-max-files}`（`on-new-session!` 只清缓存，
+  不 save，不涉及该参数）；
 - 恢复成功分支新增 `touch-session-id!` 调用；
 - 其余（新会话先清缓存、历史列表逻辑、auto-open、postMessage 转发）一律不动；
 - ns docstring 的 v2 段落更新为 v3 语义（有界缓存 + 恢复轮询）。

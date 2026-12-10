@@ -778,19 +778,27 @@
 ;; ---------------------------------------------------------------------------
 
 (defn- fake-local-storage
-  "The localStorage surface the session memory needs, backed by an atom;
-  also able to throw on every method for the containment tests."
+  "The localStorage surface the session memory needs, backed by a
+  plain JS object: stored keys are enumerable own properties (the
+  Object.keys contract the eviction scan relies on, same as the real
+  localStorage) while the methods are defined non-enumerable; also
+  able to throw on every method for the containment tests."
   [& {:keys [throwing]}]
-  (let [items (atom {})]
-    #js {:setItem    (fn [k v]
-                       (when throwing (throw (js/Error. "boom")))
-                       (swap! items assoc k v))
-         :getItem    (fn [k]
-                       (when throwing (throw (js/Error. "boom")))
-                       (get @items k))
-         :removeItem (fn [k]
-                       (when throwing (throw (js/Error. "boom")))
-                       (swap! items dissoc k))}))
+  (let [store  #js {}
+        method (fn [name f]
+                 (js/Object.defineProperty store name
+                                           #js {:value f :enumerable false
+                                                :writable true :configurable true}))]
+    (method "setItem" (fn [k v]
+                        (when throwing (throw (js/Error. "boom")))
+                        (unchecked-set store k v)))
+    (method "getItem" (fn [k]
+                        (when throwing (throw (js/Error. "boom")))
+                        (unchecked-get store k)))
+    (method "removeItem" (fn [k]
+                           (when throwing (throw (js/Error. "boom")))
+                           (js-delete store k)))
+    store))
 
 (t/deftest session-storage-key-format
   (t/is (= "penpot-assistant-session:p1:f1"
@@ -799,7 +807,7 @@
 (t/deftest saved-session-id-roundtrip
   (let [storage (fake-local-storage)]
     (t/is (nil? (assistant/load-saved-session-id "p1" "f1" storage)))
-    (assistant/save-session-id! "p1" "f1" "s1" storage)
+    (assistant/save-session-id! "p1" "f1" "s1" {:storage storage})
     (t/is (= "s1" (assistant/load-saved-session-id "p1" "f1" storage)))
     ;; a different (profile, file) pair never sees the same slot
     (t/is (nil? (assistant/load-saved-session-id "p2" "f1" storage)))
@@ -808,14 +816,52 @@
 
 (t/deftest saved-session-id-nil-storage-is-a-no-op
   (t/is (nil? (assistant/load-saved-session-id "p" "f" nil)))
-  (t/is (nil? (assistant/save-session-id! "p" "f" "s" nil)))
+  (t/is (nil? (assistant/save-session-id! "p" "f" "s" {:storage nil})))
   (t/is (nil? (assistant/clear-saved-session-id! "p" "f" nil))))
 
 (t/deftest saved-session-id-throwing-storage-is-contained
   (let [storage (fake-local-storage :throwing true)]
     (t/is (nil? (assistant/load-saved-session-id "p" "f" storage)))
-    (t/is (nil? (assistant/save-session-id! "p" "f" "s" storage)))
+    (t/is (nil? (assistant/save-session-id! "p" "f" "s" {:storage storage})))
     (t/is (nil? (assistant/clear-saved-session-id! "p" "f" storage)))))
+
+(t/deftest save-session-id-writes-the-json-format
+  (let [storage (fake-local-storage)
+        before  (.now js/Date)]
+    (assistant/save-session-id! "p1" "f1" "s1" {:storage storage})
+    (let [entry (assistant/parse-stored-entry
+                 (.getItem storage "penpot-assistant-session:p1:f1"))]
+      (t/is (= {:sid "s1"} (select-keys entry [:sid])))
+      (t/is (>= (:ts entry) before) "the entry carries a fresh timestamp"))))
+
+(t/deftest save-session-id-ignores-blank-session-ids
+  (let [storage (fake-local-storage)]
+    (assistant/save-session-id! "p1" "f1" "" {:storage storage})
+    (assistant/save-session-id! "p1" "f1" nil {:storage storage})
+    (t/is (nil? (.getItem storage "penpot-assistant-session:p1:f1"))
+          "nothing was written")))
+
+(t/deftest load-saved-session-id-reads-legacy-values
+  (let [storage (fake-local-storage)]
+    (.setItem storage "penpot-assistant-session:p1:f1" "legacy-sid")
+    (t/is (= "legacy-sid" (assistant/load-saved-session-id "p1" "f1" storage)))))
+
+(t/deftest touch-session-id-refreshes-an-existing-entry
+  (let [storage (fake-local-storage)]
+    (.setItem storage "penpot-assistant-session:p1:f1"
+              (js/JSON.stringify #js {"sid" "s1" "ts" 1}))
+    (let [after (- (.now js/Date) 5000)]
+      (assistant/touch-session-id! "p1" "f1" {:storage storage})
+      (let [entry (assistant/parse-stored-entry
+                   (.getItem storage "penpot-assistant-session:p1:f1"))]
+        (t/is (= "s1" (:sid entry)) "the sid is kept")
+        (t/is (>= (:ts entry) after) "the ts jumped to now")))))
+
+(t/deftest touch-session-id-is-a-no-op-without-an-entry
+  (let [storage (fake-local-storage)]
+    (assistant/touch-session-id! "p1" "f1" {:storage storage})
+    (t/is (nil? (.getItem storage "penpot-assistant-session:p1:f1"))
+          "no key was created")))
 
 ;; --- parse-stored-entry / sanitize-max-files ------------------------------
 
@@ -845,7 +891,9 @@
   (t/is (= {:sid "null" :ts 0} (assistant/parse-stored-entry "null")))
   (t/is (= {:sid "true" :ts 0} (assistant/parse-stored-entry "true")))
   (t/is (= {:sid "{\"sid\":\"s1\",\"ts\":12" :ts 0}
-           (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":12"))))
+           (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":12")))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":\"5\"}")))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":123,\"ts\":5}"))))
 
 (t/deftest sanitize-max-files-falls-back-to-the-default
   (t/is (= 20 (assistant/sanitize-max-files nil)))

@@ -387,7 +387,9 @@
 ;; -------------------------------------------------------------------------
 ;; v2: session memory (localStorage) and history list formatting.
 ;; Pure key building / parsing lives here so the exact contracts stay
-;; unit-testable; the localStorage IO is nil-safe and injectable.
+;; unit-testable; the localStorage IO is nil-safe and injectable (an
+;; injected storage must expose getItem/setItem/removeItem and support
+;; Object.keys key enumeration, like the window localStorage).
 ;; -------------------------------------------------------------------------
 
 (def ^:private session-storage-prefix "penpot-assistant-session")
@@ -410,25 +412,40 @@
 
 (defn load-saved-session-id
   "Returns the remembered session id for the (profile, file) pair, or
-  nil when nothing (or nothing usable) is stored. `storage` is
-  injectable for tests and defaults to the window localStorage."
+  nil when nothing (or nothing usable) is stored. Reads both the v3
+  JSON format and the v2 plain string format (parse-stored-entry).
+  `storage` is injectable for tests and defaults to the window
+  localStorage."
   ([profile-id file-id]
    (load-saved-session-id profile-id file-id (resolve-session-storage)))
   ([profile-id file-id storage]
    (when (some? storage)
-     (try (let [value (.getItem storage (session-storage-key profile-id file-id))]
-            (when (and (string? value) (pos? (count value))) value))
+     (try (:sid (parse-stored-entry
+                 (.getItem storage (session-storage-key profile-id file-id))))
           (catch :default _ nil)))))
+
+(defn- encode-stored-entry
+  "Encodes `{:sid :ts}` into the v3 JSON storage value."
+  [{:keys [sid ts]}]
+  (js/JSON.stringify #js {"sid" sid "ts" ts}))
 
 (defn save-session-id!
   "Remembers `session-id` as the current session of the (profile, file)
-  pair. Never throws: a quota or privacy failure only loses the
-  memory, the live session is unaffected."
+  pair, as a JSON entry carrying a fresh timestamp. Blank and non
+  string ids are ignored. Never throws: a quota or privacy failure
+  only loses the memory, the live session is unaffected. The optional
+  opts map carries `:storage` (defaults to the window localStorage);
+  it grows a `:max-files` bound in the next step."
   ([profile-id file-id session-id]
-   (save-session-id! profile-id file-id session-id (resolve-session-storage)))
-  ([profile-id file-id session-id storage]
-   (when (some? storage)
-     (try (.setItem storage (session-storage-key profile-id file-id) (str session-id))
+   (save-session-id! profile-id file-id session-id {}))
+  ([profile-id file-id session-id {:keys [storage]
+                                   :or {storage (resolve-session-storage)}}]
+   (when (and (some? storage)
+              (string? session-id)
+              (not (str/blank? session-id)))
+     (try (.setItem storage
+                    (session-storage-key profile-id file-id)
+                    (encode-stored-entry {:sid session-id :ts (js/Date.now)}))
           (catch :default _ nil)))))
 
 (defn clear-saved-session-id!
@@ -439,6 +456,22 @@
    (when (some? storage)
      (try (.removeItem storage (session-storage-key profile-id file-id))
           (catch :default _ nil)))))
+
+(defn touch-session-id!
+  "Refreshes the timestamp of the remembered session of the (profile,
+  file) pair, keeping the stored sid; a no-op when nothing is stored.
+  Touching never adds a key, so no eviction ever runs because of it.
+  Never throws. The optional opts map carries `:storage`."
+  ([profile-id file-id]
+   (touch-session-id! profile-id file-id {}))
+  ([profile-id file-id {:keys [storage] :or {storage (resolve-session-storage)}}]
+   (when (some? storage)
+     (try
+       (let [key   (session-storage-key profile-id file-id)
+             entry (parse-stored-entry (.getItem storage key))]
+         (when-let [{:keys [sid]} entry]
+           (.setItem storage key (encode-stored-entry {:sid sid :ts (js/Date.now)}))))
+       (catch :default _ nil)))))
 
 (def default-max-files
   "The session cache keeps at most this many distinct files' last
@@ -468,7 +501,7 @@
   restoring, and the zero timestamp makes legacy entries evicted
   first. Public so the exact contracts stay unit-testable."
   [raw]
-  (when (and (string? raw) (pos? (count (str/trim raw))))
+  (when (and (string? raw) (not (str/blank? raw)))
     (let [parsed (try (js/JSON.parse raw) (catch :default _ nil))]
       (if (object? parsed)
         (let [sid (obj/get parsed "sid")

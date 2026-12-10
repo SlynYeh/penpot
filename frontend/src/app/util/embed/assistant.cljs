@@ -453,7 +453,7 @@
   fallback contract stays unit-testable; every save consumer runs its
   configured bound through this."
   [value]
-  (if (and (int? value) (pos? value))
+  (if (pos-int? value)
     value
     default-max-files))
 
@@ -470,18 +470,20 @@
   [raw]
   (when (and (string? raw) (pos? (count (str/trim raw))))
     (let [parsed (try (js/JSON.parse raw) (catch :default _ nil))]
-      (cond
-        (object? parsed)
+      (if (object? parsed)
         (let [sid (obj/get parsed "sid")
               ts  (obj/get parsed "ts")]
-          (when (and (string? sid)
-                     (pos? (count sid))
-                     (number? ts)
-                     (pos? ts))
-            {:sid sid :ts ts}))
-
-        ;; valid JSON but not an object (arrays, scalars) is corrupt too
-        (nil? parsed)
+          (if (and (string? sid)
+                   (not (str/blank? sid))
+                   (number? ts)
+                   (pos? ts))
+            {:sid sid :ts ts}
+            ;; a JSON object without a usable sid/ts is corrupt, not
+            ;; legacy: the next save overwrites it
+            nil))
+        ;; anything else — the v2 plain session-id strings, junk like
+        ;; "[1,2]" or truncated JSON — restores as a ts-0 legacy entry,
+        ;; evicted first and self-clearing on a failed restore
         {:sid raw :ts 0}))))
 
 ;; -------------------------------------------------------------------------

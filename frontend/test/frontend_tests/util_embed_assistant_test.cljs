@@ -827,7 +827,7 @@
   (t/is (= {:sid "legacy-session" :ts 0}
            (assistant/parse-stored-entry "legacy-session"))))
 
-(t/deftest parse-stored-entry-rejects-unusable-values
+(t/deftest parse-stored-entry-sorts-values-into-v3-corrupt-and-legacy
   (t/is (nil? (assistant/parse-stored-entry nil)))
   (t/is (nil? (assistant/parse-stored-entry "")))
   (t/is (nil? (assistant/parse-stored-entry "   ")))
@@ -836,7 +836,16 @@
   (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\"}")))
   (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":0}")))
   (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\"\",\"ts\":5}")))
-  (t/is (nil? (assistant/parse-stored-entry "[1,2]"))))
+  (t/is (nil? (assistant/parse-stored-entry "{\"sid\":\" \",\"ts\":5}")))
+  (t/is (nil? (assistant/parse-stored-entry 42)))
+  ;; anything else non-blank — the v2 plain strings, junk like
+  ;; arrays, scalars or truncated JSON — is a ts-0 legacy entry
+  (t/is (= {:sid "[1,2]" :ts 0} (assistant/parse-stored-entry "[1,2]")))
+  (t/is (= {:sid "123" :ts 0} (assistant/parse-stored-entry "123")))
+  (t/is (= {:sid "null" :ts 0} (assistant/parse-stored-entry "null")))
+  (t/is (= {:sid "true" :ts 0} (assistant/parse-stored-entry "true")))
+  (t/is (= {:sid "{\"sid\":\"s1\",\"ts\":12" :ts 0}
+           (assistant/parse-stored-entry "{\"sid\":\"s1\",\"ts\":12"))))
 
 (t/deftest sanitize-max-files-falls-back-to-the-default
   (t/is (= 20 (assistant/sanitize-max-files nil)))

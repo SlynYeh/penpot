@@ -6,6 +6,7 @@
 
 (ns frontend-tests.util-embed-assistant-test
   (:require
+   [app.config :as cf]
    [app.util.embed.assistant :as assistant]
    [app.util.object :as obj]
    [cljs.test :as t :include-macros true]
@@ -1090,6 +1091,12 @@
                      "removeItem" (fn [_] nil)}]
     (t/is (nil? (assistant/touch-session-id! "p" "f" {:storage storage})))
     (t/is (= 1 @calls) "the write was attempted and its failure contained")))
+
+;; The config knob's default must never drift from the util layer's
+;; contract anchor: three literals (config.cljs x2, default-max-files)
+;; are pinned by this one line.
+(t/deftest config-default-matches-the-contract-anchor
+  (t/is (= assistant/default-max-files cf/x-front-session-cache-max-files)))
 
 ;; --- parse-stored-entry / sanitize-max-files ------------------------------
 

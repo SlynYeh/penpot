@@ -22,7 +22,15 @@
   script node, clears `window.X_Assistant` and closes the connection.
   Since v2 the last session of the (profile, file) pair is remembered
   in localStorage: re-entering the tab restores it through
-  changeSessionId instead of always starting a new one.
+  changeSessionId instead of always starting a new one. v3 waits for
+  the SDK to expose changeSessionId (a poll, at most 10 x 500ms)
+  before restoring — reading it once right after render raced the
+  SDK's own tool setup — keeps the cache when the tool never shows up
+  (unknown state, retried on the next entry) and only clears it when
+  a real changeSessionId call fails; the memory is bounded to the
+  x-front session cache max files (default 20) most recently used
+  files per profile, refreshing the timestamp on every save and on a
+  successful restore.
   Right after the SDK is initialized, a prompt, attachments and/or docTitle
   received on the embed credentials handshake (app.util.embed)
   auto-open a chat; the values and the current SDK `openChat` tool are
@@ -196,7 +204,8 @@
                       (catch :default cause (p/rejected cause)))
                  (p/then (fn [_]
                            (assistant/save-session-id!
-                            (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref) session-id)
+                            (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref) session-id
+                            {:max-files cf/x-front-session-cache-max-files})
                            (reset! session-id* session-id)
                            (reset! view* :chat)))
                  (p/catch (fn [cause]
@@ -208,9 +217,11 @@
      (mf/deps attempt)
      (fn []
        (let [cancelled? (volatile! false)
-             ;; Cancel fns of the idToken wait started in the body below
-             ;; and of the prompt/attachments poll started in ready!,
-             ;; both invoked by the unmount cleanup.
+             ;; Cancel fns of the restore wait, of the idToken wait
+             ;; started in the body below and of the prompt/attachments
+             ;; poll started in ready!, all invoked by the unmount
+             ;; cleanup.
+             restore-cancel   (volatile! nil)
              token-cancel     (volatile! nil)
              auto-open-cancel (volatile! nil)
              ;; The connection is created lazily, AFTER the config
@@ -276,7 +287,8 @@
                  (let [session-id (when (object? data) (obj/get data "sessionId"))]
                    (when (and (string? session-id) (pos? (count session-id)))
                      (assistant/save-session-id!
-                      (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref) session-id)
+                      (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref) session-id
+                      {:max-files cf/x-front-session-cache-max-files})
                      (reset! session-id* session-id)))
                  ;; one-way host notification, after the local
                  ;; persistence, whether or not the event carried a
@@ -365,32 +377,61 @@
                (let [saved-id (assistant/load-saved-session-id
                                (mf/ref-val profile-id-ref)
                                (mf/ref-val file-id-ref))
-                     tools   (assistant/extract-sdk-tools sdk)
-                     change! (:change-session-id! (fresh-sdk-tools))]
-                 (when-not @cancelled?
-                   (reset! session-id* saved-id))
-                 (if (or (nil? saved-id) (nil? change!))
+                     tools    (assistant/extract-sdk-tools sdk)
+
+                     ;; The restore outcome handlers, kept out of the
+                     ;; opts map below so each path stays readable.
+                     on-restored!
+                     (fn [_]
+                       (assistant/touch-session-id!
+                        (mf/ref-val profile-id-ref)
+                        (mf/ref-val file-id-ref))
+                       (when-not @cancelled?
+                         (reset! session-id* saved-id))
+                       (ready! sdk tools))
+
+                     on-failed!
+                     (fn [cause]
+                       (log/wrn :hint
+                                "assistant: could not restore the last session, starting a new one"
+                                :cause cause)
+                       (assistant/clear-saved-session-id!
+                        (mf/ref-val profile-id-ref)
+                        (mf/ref-val file-id-ref))
+                       (when-not @cancelled?
+                         (reset! session-id* nil))
+                       (if-let [fallback! (:change-session-id! (fresh-sdk-tools))]
+                         (try (fallback! "")
+                              (catch :default cause
+                                (log/wrn :hint
+                                         "assistant: could not arm a new session after a failed restore"
+                                         :cause cause)))
+                         (log/wrn :hint
+                                  "assistant: no SDK changeSessionId available after a failed restore"))
+                       ;; ready! arms the UI on both the restored and
+                       ;; the fallback path, exactly once
+                       (ready! sdk tools))
+
+                     on-exhausted!
+                     (fn []
+                       (log/wrn :hint
+                                "assistant: the changeSessionId tool never showed up, keeping the cache and starting a fresh session")
+                       (when-not @cancelled?
+                         (reset! session-id* nil))
+                       (ready! sdk tools))]
+                 (if (nil? saved-id)
                    (ready! sdk tools)
-                   (-> (try (adopt-sdk-result (change! saved-id))
-                            (catch :default cause (p/rejected cause)))
-                       (p/catch
-                        (fn [cause]
-                          (log/wrn :hint "assistant: could not restore the last session, starting a new one"
-                                   :cause cause)
-                          (assistant/clear-saved-session-id!
-                           (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref))
-                          (when-not @cancelled?
-                            (reset! session-id* nil))
-                          (if-let [fallback! (:change-session-id! (fresh-sdk-tools))]
-                            (try (fallback! "")
-                                 (catch :default cause
-                                   (log/wrn :hint "assistant: could not arm a new session after a failed restore"
-                                            :cause cause)))
-                            (log/wrn :hint "assistant: no SDK changeSessionId available after a failed restore"))
-                          ;; fall through: ready! arms the UI on both the
-                          ;; restored and the fallback path, exactly once
-                          nil))
-                       (p/then (fn [_] (ready! sdk tools)))))))
+                   (vreset! restore-cancel
+                            (assistant/start-restore-wait!
+                             {:tools!     (fn [] (:change-session-id! (fresh-sdk-tools)))
+                              :schedule!  js/setTimeout
+                              :cancel!    js/clearTimeout
+                              :ready!     (fn [change!]
+                                            (-> (try (adopt-sdk-result (change! saved-id))
+                                                     (catch :default cause (p/rejected cause)))
+                                                (p/then on-restored!)
+                                                (p/catch on-failed!)))
+                              :exhausted! on-exhausted!})))))
 
              init-and-render!
              (fn [^js sdk id-token]
@@ -486,6 +527,9 @@
            ;; reach an already closed connection; then the script node,
            ;; then the global, then the connection itself. Every step is
            ;; nil guarded and the whole cleanup is idempotent.
+           (when-let [cancel! @restore-cancel]
+             (vreset! restore-cancel nil)
+             (cancel!))
            (when-let [cancel! @token-cancel]
              (vreset! token-cancel nil)
              (cancel!))

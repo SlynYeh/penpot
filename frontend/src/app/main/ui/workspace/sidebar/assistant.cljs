@@ -35,12 +35,27 @@
   received on the embed credentials handshake (app.util.embed)
   auto-open a chat; the values and the current SDK `openChat` tool are
   polled every 1s, at most 20 checks, because either side may still be
-  initializing."
+  initializing.
+  Since v3 the panel also injects the canvas selection: the before-send
+  hook appends, to every text message, the diff between the current
+  selection and what the conversation already received (an incremental
+  cache keyed per file AND conversation, committed only when the SDK
+  acknowledges the send; app.util.embed.assistant owns the pure
+  protocol side); the mount shows the same selection as a chip whose
+  markup the host SDK renders and whose visibility/title this component
+  syncs through a selection effect plus a MutationObserver; and when
+  the configured SDK is the dev-host mock, a `window.__penpotAssistantTest`
+  hook exposes the page shapes and the selection for manual testing."
   (:require-macros [app.main.style :as stl])
   (:require
+   [app.common.data :as d]
    [app.common.logging :as log]
+   [app.common.uuid :as uuid]
    [app.config :as cf]
+   [app.main.data.helpers :as dsh]
+   [app.main.data.workspace :as udw]
    [app.main.refs :as refs]
+   [app.main.store :as st]
    [app.main.ui.ds.buttons.button :refer [button*]]
    [app.main.ui.ds.foundations.assets.icon :as i :refer [icon*]]
    [app.main.ui.hooks :as hooks]
@@ -51,6 +66,7 @@
    [app.util.i18n :as i18n :refer [tr]]
    [app.util.object :as obj]
    [app.util.storage :as storage]
+   [cuerdas.core :as str]
    [promesa.core :as p]
    [rumext.v2 :as mf]))
 
@@ -119,6 +135,70 @@
   []
   (assistant/extract-sdk-tools (unchecked-get ug/global sdk-global-name)))
 
+;; v3: incremental selection-context cache, keyed per file AND
+;; conversation: {[file-id session-id] {shape-id -> stripped-shape}}.
+;; The before-send hook computes the diff against the conversation's
+;; entry and only the acknowledged send (afterSendMessage) commits the
+;; next cache, so a failed send / a retry never advances it (the retry
+;; recomputes against the committed cache and carries the data again —
+;; duplicates are acceptable, missing context is not; an SDK that never
+;; acknowledges degrades to resending the full selection, the safe
+;; direction). Deliberately module-level, not per instance: it must
+;; survive the tab leave/re-enter, where the whole component remounts.
+;; It lives in THIS namespace on purpose — the util namespace must stay
+;; free of top-level state — and it is never written to localStorage:
+;; across a refresh the first message resends the full selection.
+(defonce ^:private selection-context-cache*
+  (atom {}))
+;; {[file-id session-id] {shape-id -> stripped-shape}}
+
+(defn- clear-unsaved-cache!
+  "Drops the file's `[file-id unsaved]` cache entry. Every path that
+  enters a NEW conversation calls it: a conversation must never reuse
+  context it has not seen, so the not-yet-named slot is invalidated
+  instead of carried over."
+  [file-id]
+  (swap! selection-context-cache*
+         dissoc
+         (assistant/selection-context-key file-id nil)))
+
+(defn- migrate-unsaved-cache!
+  "Moves the file's `[file-id unsaved]` cache entry to
+  `[file-id session-id]` (the moved entry replaces the destination,
+  the source slot is dropped). Called when the SDK names the
+  conversation the component was tracking as unsaved
+  (`ai:createNewSession`, or an `ai:changeSession` that names a
+  previously untracked conversation): the data belongs to the
+  conversation it was computed for. A no-op when there is nothing
+  under the unsaved key."
+  [file-id session-id]
+  (swap! selection-context-cache*
+         assistant/migrate-selection-context
+         (assistant/selection-context-key file-id assistant/unsaved)
+         (assistant/selection-context-key file-id session-id)))
+
+(defn- sync-selection-chip!
+  "Applies the chip state (`visible?`, `title`) to EVERY
+  `.penpot-selection` under `root`: the host SDK owns the markup (it
+  may insert `quick-operation-render-html` again at any re-render),
+  this layer only drives visibility and the title text. Every
+  assignment compares against the current value first, so the
+  MutationObserver on the mount never sees our own writes and cannot
+  re-trigger itself; a chip without a title element (SDK markup drift)
+  is skipped instead of throwing. No hooks: called from effects and
+  observer callbacks. Known, accepted limitation: renaming the single
+  selected layer does not refresh the chip until the selection changes
+  (the selection ref is the only live trigger)."
+  [^js root visible? title]
+  (when (some? root)
+    (doseq [^js chip (vec (dom/query-all root ".penpot-selection"))]
+      (let [display (if visible? "inline-flex" "none")]
+        (when (not= (.-display (.-style chip)) display)
+          (set! (.-display (.-style chip)) display)))
+      (when-let [^js title-el (dom/query chip ".penpot-selection-title")]
+        (when (not= (.-textContent title-el) title)
+          (set! (.-textContent title-el) title))))))
+
 (mf/defc assistant-tab*
   [{:keys [file-id page-id]}]
   (let [state*   (mf/use-state :waiting-token)
@@ -129,8 +209,15 @@
         ;; v2: id of the session currently shown in the chat area (nil =
         ;; a fresh session whose first message has not produced an id
         ;; yet). Mirrors the localStorage memory of this (profile,
-        ;; file) pair.
-        session-id* (mf/use-state nil)
+        ;; file) pair. A ref-backed var, NOT use-state: v3 derefs the
+        ;; CURRENT id from the long-lived SDK callbacks (the before-send
+        ;; hook keys the cache with it), and use-state hands every
+        ;; closure a per-render snapshot object, so a callback created
+        ;; in an earlier render would read a stale or initial nil
+        ;; forever. Nothing reads it in the render body or in any
+        ;; effect deps (verified), so losing the re-render that reset!
+        ;; used to cause has no visible effect.
+        session-id* (mf/use-var nil)
 
         ;; v2: liveness flag only — set when the session goes ready and
         ;; cleared when the setup effect restarts. SDK methods are NOT
@@ -159,6 +246,26 @@
         ;; retry; the fetch effect reruns on it.
         history*         (mf/use-state nil)
         history-attempt* (mf/use-state 0)
+
+        ;; v3: the selection chip state. refs/selected-shapes is the
+        ;; SAME processed selection the before-send hook reads from the
+        ;; store, so the chip and the model payload can never disagree.
+        ;; The title is resolved with i18n during render (so a locale
+        ;; change updates it); the DOM sync effect below applies it to
+        ;; the SDK's markup. A plain store read is enough for the
+        ;; single-layer name lookup.
+        selected-shapes (mf/deref refs/selected-shapes)
+        chip-count      (count selected-shapes)
+        chip-visible?   (pos? chip-count)
+        chip-title      (if (zero? chip-count)
+                          (tr "workspace.options.assistant.selection.title" "")
+                          (if (= 1 chip-count)
+                            (let [objects (dsh/lookup-page-objects @st/state)
+                                  shape   (get objects (first selected-shapes))]
+                              (tr "workspace.options.assistant.selection.title"
+                                  (str (:name shape))))
+                            (tr "workspace.options.assistant.selection.title"
+                                (tr "workspace.options.assistant.selection.multiple"))))
 
         on-retry
         (mf/use-fn
@@ -190,6 +297,9 @@
                  (p/then (fn [_]
                            (assistant/clear-saved-session-id!
                             (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref))
+                           ;; v3: a brand new conversation must not
+                           ;; reuse the not-yet-named slot's data.
+                           (clear-unsaved-cache! (mf/ref-val file-id-ref))
                            (reset! session-id* nil)))
                  (p/catch (fn [cause]
                             (log/wrn :hint "assistant: failed to start a new session"
@@ -200,17 +310,27 @@
         (mf/use-fn
          (fn [session-id]
            (if-let [change! (:change-session-id! (fresh-sdk-tools))]
-             (-> (try (adopt-sdk-result (change! session-id))
-                      (catch :default cause (p/rejected cause)))
-                 (p/then (fn [_]
-                           (assistant/save-session-id!
-                            (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref) session-id
-                            {:max-files cf/x-front-session-cache-max-files})
-                           (reset! session-id* session-id)
-                           (reset! view* :chat)))
-                 (p/catch (fn [cause]
-                            (log/wrn :hint "assistant: failed to switch session"
-                                     :cause cause))))
+             (do
+               ;; v3: the unsaved entry is cleared BEFORE calling
+               ;; change!: we are deliberately leaving the not-yet-named
+               ;; conversation for a DIFFERENT, existing one; without
+               ;; this, the ai:changeSession the SDK emits for the
+               ;; switch (an empty→named id) would migrate the stale
+               ;; unsaved data into the selected history session, which
+               ;; never saw it. If change! fails the cost is one
+               ;; redundant full resend — safe.
+               (clear-unsaved-cache! (mf/ref-val file-id-ref))
+               (-> (try (adopt-sdk-result (change! session-id))
+                        (catch :default cause (p/rejected cause)))
+                   (p/then (fn [_]
+                             (assistant/save-session-id!
+                              (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref) session-id
+                              {:max-files cf/x-front-session-cache-max-files})
+                             (reset! session-id* session-id)
+                             (reset! view* :chat)))
+                   (p/catch (fn [cause]
+                              (log/wrn :hint "assistant: failed to switch session"
+                                       :cause cause)))))
              (log/wrn :hint "assistant: no SDK changeSessionId available to switch session"))))]
 
     (mf/use-effect
@@ -224,6 +344,14 @@
              restore-cancel   (volatile! nil)
              token-cancel     (volatile! nil)
              auto-open-cancel (volatile! nil)
+             ;; v3: the selection context of the send that is not
+             ;; acknowledged yet ({:key [file-id session-id]
+             ;; :cache next-cache}): enrich-message stashes it,
+             ;; afterSendMessage commits it under the STASHED key —
+             ;; not a recomputed one, because the user may have
+             ;; switched conversations in between and the data belongs
+             ;; to the conversation it was computed for.
+             pending-send*    (volatile! nil)
              ;; The connection is created lazily, AFTER the config
              ;; fail-fast: a session whose environment is not configured
              ;; must not even open the outlet. Both wrappers are no-ops
@@ -250,42 +378,113 @@
                          :reason reason :data data)
                 (advance! [:error reason])))
 
+             ;; v3: two-arity — the SDK may pass the session id as the
+             ;; hook's SECOND argument (see assistant/sdk-session-id);
+             ;; the one-arity keeps calling it with no arg.
              enrich-message
-             (fn [message]
-               (try
-                 (when (object? message)
-                   (obj/set! message "envs"
-                             (assistant/build-message-envs
-                              (mf/ref-val page-id-ref)
-                              (mf/ref-val file-id-ref)
-                              (embed/doc-content)
-                              (embed/doc-title)
-                              (obj/get message "envs"))))
-                 (catch :default cause
-                   ;; A frozen/sealed SDK message object cannot be
-                   ;; enriched; hand it back untouched instead of
-                   ;; throwing inside the SDK's own callback.
-                   (log/wrn :hint "assistant: unable to enrich the SDK message" :cause cause)))
-               message)
+             (fn enrich-message
+               ([message] (enrich-message message nil))
+               ([message arg]
+                (try
+                  (when (object? message)
+                    (obj/set! message "envs"
+                              (assistant/build-message-envs
+                               (mf/ref-val page-id-ref)
+                               (mf/ref-val file-id-ref)
+                               (embed/doc-content)
+                               (embed/doc-title)
+                               (obj/get message "envs")))
+                    ;; v3: append the CURRENT selection context, only to
+                    ;; contents-bearing text messages (a {questionId,
+                    ;; answers} message has no contents array). The key
+                    ;; resolution prefers what the SDK hands over, then
+                    ;; the tracked id, then unsaved; the cache and the
+                    ;; store are read live at send time. The store read
+                    ;; is exactly [:workspace-local :selected] through
+                    ;; dsh/process-selected — the same processed
+                    ;; selection the chip renders.
+                    (when (array? (obj/get message "contents"))
+                      (let [state    @st/state
+                            objects  (dsh/lookup-page-objects state)
+                            selected (dsh/lookup-selected state)
+                            key      (assistant/selection-context-key
+                                      (mf/ref-val file-id-ref)
+                                      (or (assistant/sdk-session-id arg message)
+                                          (deref session-id*)))
+                            {:keys [text next-cache]}
+                            (assistant/selection-context
+                             {:cache    (get @selection-context-cache* key)
+                              :objects  objects
+                              :selected selected})]
+                        ;; ONE text entry at the END of contents. The
+                        ;; text is the fixed, never localized Chinese
+                        ;; protocol and may carry user design data —
+                        ;; never log it.
+                        (.push (obj/get message "contents")
+                               #js {"type" "text" "value" text})
+                        ;; Only stashed here: the commit happens in
+                        ;; afterSendMessage (see forward!).
+                        (vreset! pending-send* {:key key :cache next-cache}))))
+                  (catch :default cause
+                    ;; A frozen/sealed SDK message object cannot be
+                    ;; enriched and a context computation failure must
+                    ;; not throw into the SDK's own callback: hand the
+                    ;; message back untouched. A failed send never
+                    ;; advances the cache; the retry recomputes and
+                    ;; carries the data again.
+                    (log/wrn :hint "assistant: unable to enrich the SDK message" :cause cause)))
+                message))
 
              forward!
              (fn [event-name]
                (fn [data]
                  (when (= event-name "onMessageFinish")
                    (swap! storage/global assoc new-badge-dismissed-key true))
+                 ;; v3: the commit point of the incremental cache, with
+                 ;; the stash's OWN key. The SDK may never call this —
+                 ;; then the cache never advances and every message
+                 ;; resends the full selection (the safe direction).
+                 (when (= event-name "afterSendMessage")
+                   (when-let [{:keys [key cache]} @pending-send*]
+                     (vreset! pending-send* nil)
+                     (swap! selection-context-cache* assoc key cache)))
                  (post-event! event-name (event-payload data))))
 
+             ;; v3: ai:changeSession is out of the generic forwarding —
+             ;; it must also sync the locally tracked session id and the
+             ;; cache (change-session-handler below). The other events
+             ;; keep flowing exactly as before.
              sdk-forward-handlers
              (into {}
-                   (comp (remove #(= "ai:createNewSession" %))
+                   (comp (remove #(or (= "ai:createNewSession" %)
+                                      (= "ai:changeSession" %)))
                          (map (fn [event-name] [event-name (forward! event-name)])))
                    assistant/sdk-forward-events)
+
+             ;; v3: the SDK just delivered the real id of the
+             ;; conversation the component was tracking as unsaved:
+             ;; move the file's unsaved cache entry to the real key and
+             ;; re-key an unacknowledged send computed under the unsaved
+             ;; key — the SDK may announce the id BEFORE it acknowledges
+             ;; the first send, and the commit must land on the real
+             ;; conversation.
+             name-unsaved-conversation!
+             (fn [session-id]
+               (let [file-id     (mf/ref-val file-id-ref)
+                     unsaved-key (assistant/selection-context-key file-id assistant/unsaved)]
+                 (migrate-unsaved-cache! file-id session-id)
+                 (when (= (:key @pending-send*) unsaved-key)
+                   (vreset! pending-send*
+                            (assoc @pending-send*
+                                   :key (assistant/selection-context-key
+                                         file-id session-id))))))
 
              create-session-handler
              (fn [data]
                (when-not @cancelled?
                  (let [session-id (when (object? data) (obj/get data "sessionId"))]
                    (when (and (string? session-id) (pos? (count session-id)))
+                     (name-unsaved-conversation! session-id)
                      (assistant/save-session-id!
                       (mf/ref-val profile-id-ref) (mf/ref-val file-id-ref) session-id
                       {:max-files cf/x-front-session-cache-max-files})
@@ -294,6 +493,33 @@
                  ;; persistence, whether or not the event carried a
                  ;; usable session id
                  (post-event! "ai:createNewSession" (event-payload data))))
+
+             ;; v3: ai:changeSession syncs the locally tracked session id
+             ;; (previously only forwarded to the host): without it the
+             ;; SDK switching conversations internally would key the
+             ;; incremental cache on a stale id. The localStorage session
+             ;; memory is deliberately NOT touched here. The host page
+             ;; contract is unchanged: the event is still forwarded
+             ;; exactly as before, always.
+             change-session-handler
+             (fn [data]
+               (when-not @cancelled?
+                 (let [session-id (assistant/sdk-session-id data nil)]
+                   (if (some? session-id)
+                     (do
+                       ;; A non-empty id: when nothing was tracked, the
+                       ;; SDK just named the unsaved conversation we
+                       ;; were in; when something was, this is a plain
+                       ;; switch and the id wins either way.
+                       (when (nil? (deref session-id*))
+                         (name-unsaved-conversation! session-id))
+                       (reset! session-id* session-id))
+                     (do
+                       ;; An empty id: the SDK moved to a conversation
+                       ;; without an id yet (a new one).
+                       (reset! session-id* nil)
+                       (clear-unsaved-cache! (mf/ref-val file-id-ref)))))
+                 (post-event! "ai:changeSession" (event-payload data))))
 
              start-auto-open!
              (fn []
@@ -359,6 +585,7 @@
                                     :event event-name :cause cause))))
                      (try
                        (on "ai:createNewSession" create-session-handler)
+                       (on "ai:changeSession" change-session-handler)
                        (catch :default cause
                          (log/wrn :hint "assistant: could not subscribe to the SDK session events"
                                   :cause cause)))))
@@ -510,6 +737,14 @@
 
          (reset! sdk-tools* nil)
          (reset! session-id* nil)
+         ;; v3: a new tab session starts a conversation from scratch
+         ;; unless a saved one is restored (and a restored session has
+         ;; its own cache key), so the file's not-yet-named entry is
+         ;; dropped before anything else. Also covers the
+         ;; restore-failure fallback (a fresh unsaved conversation) and
+         ;; the tool-never-showed-up path (same, kept in the cache-less
+         ;; state).
+         (clear-unsaved-cache! (mf/ref-val file-id-ref))
          (advance! :waiting-token)
          (if-let [missing (seq (assistant/missing-config-keys
                                 cf/x-front-app-name
@@ -561,6 +796,7 @@
                      (doseq [[event-name handler] sdk-forward-handlers]
                        (off event-name handler))
                      (off "ai:createNewSession" create-session-handler)
+                     (off "ai:changeSession" change-session-handler)
                      (catch :default _ nil))))
                (try
                  (let [destroy (obj/get sdk "destroy")]
@@ -598,6 +834,78 @@
                                 (reset! history* :error)))))))
            (fn []
              (vreset! cancelled? true))))))
+
+    ;; v3: the chip DOM sync. Trigger source 1: this effect reruns only
+    ;; when the chip state really changes (named deps), applying it
+    ;; immediately. Trigger source 2: the MutationObserver on the mount
+    ;; subtree — childList + subtree + characterData, exactly these
+    ;; three and NOT attributes — catches the SDK re-inserting the
+    ;; quick-operation markup or rewriting the title itself; the
+    ;; callback re-applies the same state (compare-before-assign in
+    ;; sync-selection-chip! keeps the observer from looping on its own
+    ;; writes). The mount div is always rendered by this component, but
+    ;; the lookups stay nil-safe. An effect here must return a fn or
+    ;; nil.
+    (mf/use-effect
+     (mf/deps chip-visible? chip-title)
+     (fn []
+       (let [mount  (dom/get-element mount-dom-id)
+             apply! (fn [] (sync-selection-chip! mount chip-visible? chip-title))]
+         (apply!)
+         (when (some? mount)
+           (let [observer (js/MutationObserver.
+                           (fn [_mutations _observer]
+                             (apply!)))]
+             (.observe observer mount #js {"childList" true "subtree" true "characterData" true})
+             (fn []
+               (.disconnect observer)))))))
+
+    ;; v3: dev-host test hook, mounted ONLY when the configured SDK is
+    ;; the mock script: exposes the current page shapes and the
+    ;; selection so the dev-host page can drive real selection events
+    ;; (selectShapes emits the real ::select-shapes, running the whole
+    ;; store → ref → chip chain; everything reads the store lazily at
+    ;; call time). Lifecycle is the tab's: on cleanup the global is
+    ;; removed ONLY when it still holds the very object this instance
+    ;; installed — a newer tab instance may have installed its own hook
+    ;; in the meantime.
+    (mf/use-effect
+     (fn []
+       (when (and (string? cf/x-front-sdk)
+                  (str/ends-with? cf/x-front-sdk "mock-assistant-sdk.js"))
+         (let [list-shapes!
+               (fn []
+                 (let [objects (dsh/lookup-page-objects @st/state)]
+                   (into-array
+                    (->> objects
+                         keys
+                         (remove #(= uuid/zero %))
+                         (map #(get objects %))
+                         (sort-by (juxt #(str (:name %)) #(str (:id %))))
+                         (take 200)
+                         (map (fn [shape]
+                                #js {"id"       (str (:id shape))
+                                     "name"     (str (:name shape))
+                                     "type"     (name (:type shape))
+                                     "parentId" (str (:parent-id shape))
+                                     "hidden"   (boolean (:hidden shape))}))))))
+
+               hook #js {"listShapes"     list-shapes!
+                         "selectShapes"   (fn [ids]
+                                            (st/emit! (udw/select-shapes
+                                                       (into (d/ordered-set)
+                                                             (keep uuid/parse* ids)))))
+                         "clearSelection" (fn []
+                                            (st/emit! (udw/deselect-all)))
+                         "getSelection"   (fn []
+                                            (into-array
+                                             (map str (dsh/lookup-selected @st/state))))}]
+           ;; The same global the SDK itself lives on; the name is
+           ;; owned by the dev-host page (see the spec).
+           (unchecked-set ug/global "__penpotAssistantTest" hook)
+           (fn []
+             (when (identical? (unchecked-get ug/global "__penpotAssistantTest") hook)
+               (unchecked-set ug/global "__penpotAssistantTest" nil)))))))
 
     (let [[_ reason :as error] (when (vector? state) state)
           history  (deref history*)

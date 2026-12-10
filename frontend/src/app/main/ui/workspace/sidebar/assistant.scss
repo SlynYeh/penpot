@@ -45,6 +45,41 @@
   :global([class^="minTips"]) {
     display: none;
   }
+
+  // v3: the selection chip shown at the top of the chat area. The
+  // markup is owned by the host SDK's quick-operation render (the
+  // constant `quick-operation-render-html` in app.util.embed.assistant),
+  // so the class names are global and can never be css-module hashes;
+  // this module's css still reaches them because the SDK renders
+  // directly into this div. Visibility and the title text are driven
+  // from assistant.cljs's DOM sync layer, not from css.
+  :global(.penpot-selection) {
+    flex-shrink: 0;
+    align-items: center;
+    display: inline-flex;
+    border: 1px solid #edeff4;
+    background: #eff1f7;
+    border-radius: 6px;
+    color: rgb(28 31 35 / 0.62);
+    gap: 2px;
+    padding: 4px 8px;
+  }
+
+  :global(.penpot-selection-icon) {
+    justify-content: center;
+    align-items: center;
+    display: flex;
+  }
+
+  :global(.penpot-selection-title) {
+    text-overflow: ellipsis;
+    align-items: center;
+    max-width: 115px;
+    height: 16px;
+    display: flex;
+    white-space: nowrap;
+    overflow: hidden;
+  }
 }
 
 .status {

@@ -503,14 +503,16 @@ update_x_front_session_cache_max_files() {
   # Upper bound on how many distinct files' last assistant sessions the
   # tab remembers per profile (an LRU cap; the oldest file's entry is
   # evicted on overflow). The value is interpolated into an UNQUOTED JS
-  # numeric literal, so it MUST be a plain positive integer — anything
-  # else would corrupt js/config.js or silently change the cap, and is
-  # rejected here with a warning, keeping the js/config.js default.
+  # numeric literal, so it MUST be a plain positive integer of at most
+  # six digits — longer digit strings read as floats on the JS side
+  # (a 22-digit value collapses to 1), which would silently change the
+  # cap; anything else is rejected here with a warning, keeping the
+  # js/config.js default (20).
   local raw="${PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES:-}";
   if [ -z "$raw" ]; then
     return;
   fi
-  local re='^[1-9][0-9]*$';
+  local re='^[1-9][0-9]{0,5}$';
   if [[ ! "$raw" =~ $re ]]; then
     printf 'nginx-entrypoint: PENPOT_X_FRONT_SESSION_CACHE_MAX_FILES must be a positive integer (got %q); keeping the js/config.js default\n' "$raw" >&2;
     return;

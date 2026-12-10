@@ -117,6 +117,9 @@ assistant tab 的 v2 会话记忆（本分支已实现）：
   分开单测；组合函数私有。
 - 时间戳语义（已确认）：保存（`ai:createNewSession` / 历史列表切换）与恢复成功
   （touch）都刷新；仅打开未恢复不刷；恢复 reject 走 clear（键移除，不参与淘汰）。
+- 单调钟假设：时间戳取 `js/Date.now`，依赖时钟单调（NTP 回拨最坏丢一条缓存记录，
+  可接受）。淘汰扫描跳过不可读的损坏值（该键留存至该文档下次保存覆盖）；淘汰中途
+  存储失败则放弃当轮，下次保存重试。
 - 前缀安全：profile-id / file-id 均为 uuid 形态，不含 `:`。
 - `max-files` 消费点守卫 `sanitize-max-files`（纯函数）：nil / 非正整数 →
   `default-max-files`（20），否则原值。配置层无论如何给出坏值，消费点都安全。

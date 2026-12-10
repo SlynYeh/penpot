@@ -436,19 +436,22 @@
                               ;; :ready! below is the UTIL callback
                               ;; "tool found", not the component's ready!
                               :ready!     (fn [change!]
-                                            ;; p/handle so only a real
-                                            ;; rejection of the CALL
-                                            ;; reaches on-failed! — an
-                                            ;; error thrown by
-                                            ;; on-restored! must not
-                                            ;; clear the cache or re-arm
+                                            ;; p/handle + a success
+                                            ;; sentinel: the rejection
+                                            ;; reason is passed through
+                                            ;; unnormalized and can be
+                                            ;; falsy, so the outcome is
+                                            ;; discriminated on the
+                                            ;; tagged value, not on
+                                            ;; error truthiness
                                             (p/handle
-                                             (try (adopt-sdk-result (change! saved-id))
-                                                  (catch :default cause (p/rejected cause)))
+                                             (-> (try (adopt-sdk-result (change! saved-id))
+                                                      (catch :default cause (p/rejected cause)))
+                                                 (p/then (constantly ::restored)))
                                              (fn [value error]
-                                               (if error
-                                                 (on-failed! error)
-                                                 (on-restored! value)))))
+                                               (if (= value ::restored)
+                                                 (on-restored! nil)
+                                                 (on-failed! error)))))
                               :exhausted! on-exhausted!})))))
 
              init-and-render!

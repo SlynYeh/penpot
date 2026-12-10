@@ -478,7 +478,8 @@
   value into a `{:key k :sid s :ts t}` map. Keys the prefix does not
   match are skipped BEFORE any read (this also keeps foreign keys out
   of the parse), and values that parse into nothing usable are
-  skipped. Public so the enumeration contract stays unit-testable."
+  skipped. Public so the enumeration contract stays unit-testable.
+  `storage` must be non-nil (the private caller guarantees it)."
   [storage prefix]
   (into []
         (comp (filter (fn [k] (and (string? k) (str/starts-with? k prefix))))
@@ -490,8 +491,10 @@
 
 (defn- evict-overflow!
   "Drops the oldest session entries of `profile-id` so that at most
-  the sanitized `max-files` remain. Silent on any storage failure: an
-  eviction that cannot run only leaves an overfull cache behind."
+  the sanitized `max-files` READABLE entries remain — unreadable
+  corrupt values are skipped by the scan and stay until their own
+  file saves again. Silent on any storage failure: a failure mid-pass
+  abandons the rest of the eviction until the next save."
   [profile-id max-files storage]
   (try
     (doseq [k (-> (collect-entries storage
@@ -524,7 +527,8 @@
   "Remembers `session-id` as the current session of the (profile, file)
   pair, as a JSON entry carrying a fresh timestamp, then evicts the
   oldest entries of the same profile beyond `:max-files` (sanitized;
-  the just written entry has the freshest timestamp and survives).
+  assuming a monotonic clock, the just written entry has the freshest
+  timestamp and survives).
   Blank and non string ids are ignored. Never throws: a quota or
   privacy failure only loses the memory, the live session is
   unaffected. The optional opts map carries `:max-files` and

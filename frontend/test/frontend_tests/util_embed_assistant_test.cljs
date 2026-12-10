@@ -955,11 +955,38 @@
               (js/JSON.stringify #js {"sid" "s-p1" "ts" 100}))
     (assistant/save-session-id! "p1" "new" "s-new" {:max-files 1 :storage storage})
     (t/is (= "s-p2" (assistant/load-saved-session-id "p2" "keep" storage))
-          "another profile's entry is never evicted")))
+          "another profile's entry is never evicted")
+    (t/is (nil? (.getItem storage "penpot-assistant-session:p1:old")))
+    (t/is (= "s-new" (assistant/load-saved-session-id "p1" "new" storage)))))
 
-;; Task 2 复审遗留：touch 的两步 IO 中，写失败（quota 类）也必须被容住
-;; （现有容错测试都在 getItem 就抛，从未到达 setItem；此测试当前即为绿，
-;; 是防回归的契约钉死，不是 RED 驱动）
+(t/deftest save-session-id-never-evicts-on-an-unusable-bound
+  (let [storage (fake-local-storage)]
+    (.setItem storage "penpot-assistant-session:p1:a" (js/JSON.stringify #js {"sid" "s-a" "ts" 100}))
+    (.setItem storage "penpot-assistant-session:p1:b" (js/JSON.stringify #js {"sid" "s-b" "ts" 200}))
+    (assistant/save-session-id! "p1" "new" "s-new" {:max-files 0 :storage storage})
+    (t/is (= "s-a" (assistant/load-saved-session-id "p1" "a" storage)))
+    (t/is (= "s-b" (assistant/load-saved-session-id "p1" "b" storage)))
+    (t/is (= "s-new" (assistant/load-saved-session-id "p1" "new" storage)))))
+
+(t/deftest save-session-id-survives-a-failing-eviction
+  (let [items   #js {}
+        storage #js {"getItem"    (fn [k] (unchecked-get items k))
+                     "setItem"    (fn [k v] (unchecked-set items k v))
+                     "removeItem" (fn [_] (throw (js/Error. "boom")))}]
+    (unchecked-set items "penpot-assistant-session:p1:a" (js/JSON.stringify #js {"sid" "s-a" "ts" 100}))
+    (unchecked-set items "penpot-assistant-session:p1:b" (js/JSON.stringify #js {"sid" "s-b" "ts" 200}))
+    (t/is (nil? (assistant/save-session-id! "p1" "new" "s-new" {:max-files 1 :storage storage})))
+    (t/is (= "s-new" (:sid (assistant/parse-stored-entry
+                            (unchecked-get items "penpot-assistant-session:p1:new"))))
+          "the write itself succeeded")
+    (t/is (= "s-a" (:sid (assistant/parse-stored-entry
+                          (unchecked-get items "penpot-assistant-session:p1:a"))))
+          "the failing pass abandoned the rest until the next save")))
+
+;; Task 2 review follow-up: a touch whose WRITE fails (quota-like)
+;; must stay contained. The other containment tests throw at getItem
+;; and never reach setItem; this one is green from the start — a
+;; contract pin, not RED-driven.
 (t/deftest touch-session-id-contains-a-failing-write
   (let [calls   (atom 0)
         storage #js {"getItem"    (fn [_] (js/JSON.stringify #js {"sid" "s1" "ts" 1}))

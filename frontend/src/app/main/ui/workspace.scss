@@ -94,10 +94,23 @@
 }
 
 .workspace-viewport {
+  position: relative;
   overflow: hidden;
   transition: none;
   display: grid;
   grid-template-rows: deprecated.$s-20 1fr;
   grid-template-columns: deprecated.$s-20 1fr;
   flex: 1;
+}
+
+.fullscreen-comments {
+  position: absolute;
+  top: 64px;
+  right: 40px;
+  bottom: 16px;
+  z-index: deprecated.$z-index-10;
+  display: grid;
+  max-width: calc(100% - 48px);
+  overflow: auto;
+  border-radius: 8px;
 }

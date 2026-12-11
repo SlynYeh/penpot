@@ -61,8 +61,10 @@
     background: #eff1f7;
     border-radius: 6px;
     color: rgb(28 31 35 / 0.62);
+    font-size: px2rem(12);
     gap: 2px;
     padding: 4px 8px;
+    margin-bottom: var(--sp-s);
   }
 
   :global(.penpot-selection-icon) {
@@ -71,12 +73,15 @@
     display: flex;
   }
 
+  // The title MUST be a block container: `text-overflow: ellipsis`
+  // only applies to block containers, so the previous flex display
+  // silently hard-clipped the text without ever drawing the `…`.
   :global(.penpot-selection-title) {
     text-overflow: ellipsis;
-    align-items: center;
-    max-width: 115px;
+    max-width: 135px;
     height: 16px;
-    display: flex;
+    line-height: 16px;
+    display: block;
     white-space: nowrap;
     overflow: hidden;
   }

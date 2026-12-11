@@ -184,14 +184,15 @@
   "Applies the chip state (`visible?`, `title`) to EVERY
   `.penpot-selection` under `root`: the host SDK owns the markup (it
   may insert `quick-operation-render-html` again at any re-render),
-  this layer only drives visibility and the title text. Every
-  assignment compares against the current value first, so the
-  MutationObserver on the mount never sees our own writes and cannot
-  re-trigger itself; a chip without a title element (SDK markup drift)
-  is skipped instead of throwing. No hooks: called from effects and
-  observer callbacks. Known, accepted limitation: renaming the single
-  selected layer does not refresh the chip until the selection changes
-  (the selection ref is the only live trigger)."
+  this layer only drives visibility and the title text (plus the
+  `title` attribute, so hovering the truncated label shows the full
+  text). Every assignment compares against the current value first, so
+  the MutationObserver on the mount never sees our own writes and
+  cannot re-trigger itself; a chip without a title element (SDK markup
+  drift) is skipped instead of throwing. No hooks: called from effects
+  and observer callbacks. Known, accepted limitation: renaming the
+  single selected layer does not refresh the chip until the selection
+  changes (the selection ref is the only live trigger)."
   [^js root visible? title]
   (when (some? root)
     (doseq [^js chip (vec (dom/query-all root ".penpot-selection"))]
@@ -200,7 +201,11 @@
           (set! (.-display (.-style chip)) display)))
       (when-let [^js title-el (dom/query chip ".penpot-selection-title")]
         (when (not= (.-textContent title-el) title)
-          (set! (.-textContent title-el) title))))))
+          (set! (.-textContent title-el) title))
+        ;; The css truncates the label with an ellipsis; the native
+        ;; tooltip is the only way to read the full text.
+        (when (not= (.-title title-el) title)
+          (set! (.-title title-el) title))))))
 
 (mf/defc assistant-tab*
   [{:keys [file-id page-id]}]

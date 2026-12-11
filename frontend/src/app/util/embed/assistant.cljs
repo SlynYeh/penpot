@@ -214,9 +214,6 @@
                     "quickOperationRender"
                     (fn [] (p/resolved quick-operation-render-html))
                     "layoutType" "domMount"
-                    ;; The host SDK docs spell this hook two different
-                    ;; ways; set both to the same fn.
-                    "beforeSendMesssage" enrich-message
                     "beforeSendMessage" enrich-message
                     "afterSendMessage" (forward! "afterSendMessage")
                     "onMessageFinish" (forward! "onMessageFinish")
@@ -729,6 +726,20 @@
                   (obj/get arg "sessionId")))
         (usable (when (object? message)
                   (obj/get message "sessionId"))))))
+
+(defn session-id-from-args
+  "Resolves the conversation id from every value the host SDK hands to
+  the before-send hook. The documented signature has two arguments,
+  but the real SDK calls the hook with three (`invalid arity: 3` if the
+  callback has a fixed arity), and which argument carries the id is not
+  part of the contract. So each argument is checked in order with
+  `sdk-session-id` (a plain string or an object carrying `sessionId`),
+  then the message's own `sessionId`; nil when nothing usable is found.
+  Nil-safe on any argument values. Public so the resolution order stays
+  unit-testable."
+  [args message]
+  (or (some (fn [arg] (sdk-session-id arg nil)) args)
+      (sdk-session-id nil message)))
 
 (defn selection-context-key
   "Builds the key the component stores the selection-context cache

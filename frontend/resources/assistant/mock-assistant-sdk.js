@@ -32,7 +32,6 @@
  * `quickOperationRender` (zero-arg, resolves to the hidden "current
  * selection" chip markup; Penpot keeps the chip in sync through its
  * own DOM sync layer, so the mock only inserts it verbatim),
- * `beforeSendMesssage` (the host docs' spelling, preferred) and
  * `beforeSendMessage`, `afterSendMessage`, `onMessageFinish` and
  * `satisfactionRating.onComplete`. The placeholder UI exposes one
  * button per hook so the full callback event chain can be triggered by
@@ -213,10 +212,8 @@
   }
 
   function resolveBeforeSendHook() {
-    // The host SDK documents this hook with both spellings; Penpot sets
-    // the two to the same function. Prefer the "Messsage" one, fall
-    // back to the regular spelling.
-    return hook("beforeSendMesssage") || hook("beforeSendMessage");
+    // The real SDK reads the correctly spelled hook name.
+    return hook("beforeSendMessage");
   }
 
   function logLine(line) {
@@ -460,15 +457,12 @@
       if (!beforeHook) {
         result.textContent =
           "No before-send hook found on the config\n" +
-          "(neither beforeSendMesssage nor beforeSendMessage).";
+          "(beforeSendMessage is not set).";
         logLine("beforeSend: no hook configured for " + safeJson(message));
         return;
       }
 
-      var hookName =
-        config && typeof config.beforeSendMesssage === "function"
-          ? "beforeSendMesssage"
-          : "beforeSendMessage";
+      var hookName = "beforeSendMessage";
 
       var finishSend = function (returned) {
         // prefer the object the hook returned, fall back to the
@@ -495,7 +489,12 @@
       };
 
       try {
-        var returned = beforeHook(message);
+        // the real SDK calls the before-send hook with three arguments
+        // (message, sessionId, extra); reproduce that arity here so the
+        // dev harness catches a fixed-arity callback
+        var returned = beforeHook(message, message.sessionId, {
+          source: "mock",
+        });
         if (returned && typeof returned.then === "function") {
           returned.then(finishSend, function (cause) {
             // a failed send must not advance the cache

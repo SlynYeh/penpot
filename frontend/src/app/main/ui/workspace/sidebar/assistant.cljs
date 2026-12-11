@@ -406,62 +406,65 @@
                  (post-event! "initialized" #js {"timestamp" (now-ts)})
                  (advance! :ready)))
 
-             ;; v3: two-arity — the SDK may pass the session id as the
-             ;; hook's SECOND argument (see assistant/sdk-session-id);
-             ;; the one-arity keeps calling it with no arg.
+             ;; v3: variadic on purpose. The documented before-send
+             ;; signature has two arguments, but the real host SDK calls
+             ;; the hook with THREE, and a fixed arity made that third
+             ;; argument throw "Invalid arity: 3" at send time. The
+             ;; session id is taken from whichever argument carries it
+             ;; (see assistant/session-id-from-args); the rest is
+             ;; ignored.
              enrich-message
              (fn enrich-message
-               ([message] (enrich-message message nil))
-               ([message arg]
-                (try
-                  (when (object? message)
-                    (obj/set! message "envs"
-                              (assistant/build-message-envs
-                               (mf/ref-val page-id-ref)
-                               (mf/ref-val file-id-ref)
-                               (embed/doc-content)
-                               (embed/doc-title)
-                               (obj/get message "envs")))
-                    ;; v3: append the CURRENT selection context, only to
-                    ;; contents-bearing text messages (a {questionId,
-                    ;; answers} message has no contents array). The key
-                    ;; resolution prefers what the SDK hands over, then
-                    ;; the tracked id, then unsaved; the cache and the
-                    ;; store are read live at send time. The store read
-                    ;; is exactly [:workspace-local :selected] through
-                    ;; dsh/process-selected — the same processed
-                    ;; selection the chip renders.
-                    (when (array? (obj/get message "contents"))
-                      (let [state    @st/state
-                            objects  (dsh/lookup-page-objects state)
-                            selected (dsh/lookup-selected state)
-                            key      (assistant/selection-context-key
-                                      (mf/ref-val file-id-ref)
-                                      (or (assistant/sdk-session-id arg message)
-                                          (deref session-id*)))
-                            {:keys [text next-cache]}
-                            (assistant/selection-context
-                             {:cache    (get @selection-context-cache* key)
-                              :objects  objects
-                              :selected selected})]
-                        ;; ONE text entry at the END of contents. The
-                        ;; text is the fixed, never localized Chinese
-                        ;; protocol and may carry user design data —
-                        ;; never log it.
-                        (.push (obj/get message "contents")
-                               #js {"type" "text" "value" text})
-                        ;; Only stashed here: the commit happens in
-                        ;; afterSendMessage (see forward!).
-                        (vreset! pending-send* {:key key :cache next-cache}))))
-                  (catch :default cause
-                    ;; A frozen/sealed SDK message object cannot be
-                    ;; enriched and a context computation failure must
-                    ;; not throw into the SDK's own callback: hand the
-                    ;; message back untouched. A failed send never
-                    ;; advances the cache; the retry recomputes and
-                    ;; carries the data again.
-                    (log/wrn :hint "assistant: unable to enrich the SDK message" :cause cause)))
-                message))
+               [message & args]
+               (try
+                 (when (object? message)
+                   (obj/set! message "envs"
+                             (assistant/build-message-envs
+                              (mf/ref-val page-id-ref)
+                              (mf/ref-val file-id-ref)
+                              (embed/doc-content)
+                              (embed/doc-title)
+                              (obj/get message "envs")))
+                   ;; v3: append the CURRENT selection context, only to
+                   ;; contents-bearing text messages (a {questionId,
+                   ;; answers} message has no contents array). The key
+                   ;; resolution prefers what the SDK hands over, then
+                   ;; the tracked id, then unsaved; the cache and the
+                   ;; store are read live at send time. The store read
+                   ;; is exactly [:workspace-local :selected] through
+                   ;; dsh/process-selected — the same processed
+                   ;; selection the chip renders.
+                   (when (array? (obj/get message "contents"))
+                     (let [state    @st/state
+                           objects  (dsh/lookup-page-objects state)
+                           selected (dsh/lookup-selected state)
+                           key      (assistant/selection-context-key
+                                     (mf/ref-val file-id-ref)
+                                     (or (assistant/session-id-from-args args message)
+                                         (deref session-id*)))
+                           {:keys [text next-cache]}
+                           (assistant/selection-context
+                            {:cache    (get @selection-context-cache* key)
+                             :objects  objects
+                             :selected selected})]
+                       ;; ONE text entry at the END of contents. The
+                       ;; text is the fixed, never localized Chinese
+                       ;; protocol and may carry user design data —
+                       ;; never log it.
+                       (.push (obj/get message "contents")
+                              #js {"type" "text" "value" text})
+                       ;; Only stashed here: the commit happens in
+                       ;; afterSendMessage (see forward!).
+                       (vreset! pending-send* {:key key :cache next-cache}))))
+                 (catch :default cause
+                   ;; A frozen/sealed SDK message object cannot be
+                   ;; enriched and a context computation failure must
+                   ;; not throw into the SDK's own callback: hand the
+                   ;; message back untouched. A failed send never
+                   ;; advances the cache; the retry recomputes and
+                   ;; carries the data again.
+                   (log/wrn :hint "assistant: unable to enrich the SDK message" :cause cause)))
+               message)
 
              forward!
              (fn [event-name]

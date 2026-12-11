@@ -631,7 +631,9 @@
         enriched (atom 0)]
     {:events   events
      :enriched enriched
-     :hooks    {:enrich-message (fn [message] (swap! enriched inc) message)
+     :hooks    {:enrich-message (fn [message & _args]
+                                  (swap! enriched inc)
+                                  message)
                 :forward!       (fn [event-name]
                                   (fn [data] (swap! events conj [event-name data])))}}))
 
@@ -840,16 +842,21 @@
         msg    #js {"messageId" "m1"}
         rating #js {"score" 5}]
     (t/is (fn? (obj/get config "getIdToken")))
-    ;; the host SDK docs spell the hook two ways; both carry the same fn
-    (t/is (identical? (obj/get config "beforeSendMessage")
-                      (obj/get config "beforeSendMesssage")))
+    ;; only the correctly spelled hook is set; the misspelled
+    ;; "beforeSendMesssage" was a docs typo and is not wired at all
+    (t/is (fn? (obj/get config "beforeSendMessage")))
+    (t/is (false? (.hasOwnProperty config "beforeSendMesssage")))
     ((obj/get config "beforeSendMessage") msg)
+    ;; the real SDK calls the before-send hook with three arguments: the
+    ;; wiring hands all of them through (the production callback is
+    ;; variadic, see assistant/session-id-from-args)
+    ((obj/get config "beforeSendMessage") msg "session-1" #js {"source" "sdk"})
     ((obj/get config "afterSendMessage") msg)
     ((obj/get config "onMessageFinish") msg)
     (let [satisfaction (obj/get config "satisfactionRating")]
       (t/is (true? (obj/get satisfaction "enabled")))
       ((obj/get satisfaction "onComplete") rating))
-    (t/is (= 1 @enriched))
+    (t/is (= 2 @enriched))
     (t/is (= [["afterSendMessage" msg]
               ["onMessageFinish" msg]
               ["onSatisfactionRatingComplete" rating]]
@@ -1656,6 +1663,36 @@
 (t/deftest sdk-session-id-accepts-nil-arg-and-nil-message
   (t/is (nil? (assistant/sdk-session-id nil nil)))
   (t/is (= "s-arg" (assistant/sdk-session-id "s-arg" nil))))
+
+;; --- session-id-from-args (the real 3-argument hook call) -----------------
+
+(t/deftest session-id-from-args-scans-every-argument-in-order
+  ;; the documented signature has two arguments, the real SDK calls the
+  ;; hook with three: whichever one carries the id is used, in order
+  (t/is (= "s-2"
+           (assistant/session-id-from-args
+            ["s-2"] (js-obj "sessionId" "s-msg"))))
+  (t/is (= "s-3"
+           (assistant/session-id-from-args
+            [nil #js {"sessionId" "s-3"}]
+            (js-obj "sessionId" "s-msg"))))
+  ;; the first usable argument wins, like sdk-session-id's own order
+  (t/is (= "s-1" (assistant/session-id-from-args ["s-1" "s-2"] nil))))
+
+(t/deftest session-id-from-args-falls-through-to-the-message-field
+  ;; unusable / id-less extra arguments (an options object, a blank
+  ;; string, a non-string) must not shadow the message's sessionId
+  (doseq [args [[] [nil] ["" "   "] [#js {} 42]
+                [nil #js {"source" "mock"}]]]
+    (t/is (= "s-msg"
+             (assistant/session-id-from-args args
+                                             (js-obj "sessionId" "s-msg")))
+          (str "args: " (pr-str (vec args))))))
+
+(t/deftest session-id-from-args-returns-nil-when-nothing-is-usable
+  (t/is (nil? (assistant/session-id-from-args [] #js {"contents" #js []})))
+  (t/is (nil? (assistant/session-id-from-args [nil] nil)))
+  (t/is (nil? (assistant/session-id-from-args [] nil))))
 
 ;; --- selection-context (the model-side protocol) --------------------------
 

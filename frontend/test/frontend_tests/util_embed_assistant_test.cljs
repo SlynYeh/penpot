@@ -159,6 +159,15 @@
   (t/is (false? (assistant/open-chat-doc-title-request? "   ")))
   (t/is (false? (assistant/open-chat-doc-title-request? 42))))
 
+(t/deftest connect-success-reads-the-sdk-flag
+  ;; only a truthy success field of the ai:connectX event opens the chat
+  (t/is (true? (assistant/connect-success? #js {"success" true})))
+  (t/is (false? (assistant/connect-success? #js {"success" false})))
+  (t/is (false? (assistant/connect-success? #js {"message" "not connected"})))
+  (t/is (false? (assistant/connect-success? #js {})))
+  (t/is (false? (assistant/connect-success? nil)))
+  (t/is (false? (assistant/connect-success? "success"))))
+
 (t/deftest build-doc-title-open-chat-options-simulates-a-name-only-attachment
   (let [options (assistant/build-doc-title-open-chat-options "my design")]
     (t/is (false? (obj/get options "triggerAnswer")))
@@ -344,6 +353,85 @@
       (tick)
       (t/is (empty? @(:opened io)))
       (t/is (= 1 (count @(:scheduled io)))))))
+
+;; --- start-auto-open! settle callbacks -----------------------------------
+
+(t/deftest start-auto-open-notifies-opened-once-after-dispatch
+  (let [dispatched (atom 0)
+        notified   (atom 0)
+        exhausted  (atom 0)
+        _cancel!   (assistant/start-auto-open!
+                    {:values!       (fn [] ["设计一个登录页" nil nil])
+                     :open-chat!    (fn [_prompt _options] (swap! dispatched inc))
+                     :schedule!     (fn [_f _ms] nil)
+                     :cancel!       (constantly nil)
+                     :on-opened!    (fn [] (swap! notified inc))
+                     :on-exhausted! (fn [] (swap! exhausted inc))})]
+    (t/is (= 1 @dispatched))
+    (t/is (= 1 @notified) "on-opened! fires once after the dispatch")
+    (t/is (zero? @exhausted) "on-exhausted! never fires after an open")))
+
+(t/deftest start-auto-open-notifies-exhausted-when-the-tool-never-shows-up
+  (let [io        (fake-polling)
+        opened    (atom 0)
+        exhausted (atom 0)
+        cancel!   (assistant/start-auto-open!
+                   {:values!          (fn [] ["设计一个登录页" nil nil])
+                    :open-chat-ready? (fn [] false)
+                    :open-chat!       (:open-chat! io)
+                    :schedule!        (:schedule! io)
+                    :cancel!          (:cancel! io)
+                    :max-attempts     3
+                    :on-opened!       (fn [] (swap! opened inc))
+                    :on-exhausted!    (fn [] (swap! exhausted inc))})]
+    (loop []
+      (when (seq @(:scheduled io))
+        (let [[tick _] (last @(:scheduled io))]
+          (swap! (:scheduled io) pop)
+          (tick)
+          (recur))))
+    (t/is (zero? @opened) "no openChat dispatch happened")
+    (t/is (= 1 @exhausted) "on-exhausted! fires exactly once")
+    (cancel!)))
+
+(t/deftest start-auto-open-notifies-exhausted-when-values-never-arrive
+  (let [io        (fake-polling)
+        opened    (atom 0)
+        exhausted (atom 0)
+        cancel!   (assistant/start-auto-open!
+                   {:values!       (fn [] [nil nil nil])
+                    :open-chat!    (:open-chat! io)
+                    :schedule!     (:schedule! io)
+                    :cancel!       (:cancel! io)
+                    :max-attempts  2
+                    :on-opened!    (fn [] (swap! opened inc))
+                    :on-exhausted! (fn [] (swap! exhausted inc))})]
+    (loop []
+      (when (seq @(:scheduled io))
+        (let [[tick _] (last @(:scheduled io))]
+          (swap! (:scheduled io) pop)
+          (tick)
+          (recur))))
+    (t/is (zero? @opened))
+    (t/is (= 1 @exhausted))
+    (cancel!)))
+
+(t/deftest start-auto-open-cancel-does-not-notify
+  (let [io        (fake-polling)
+        opened    (atom 0)
+        exhausted (atom 0)
+        cancel!   (assistant/start-auto-open!
+                   {:values!       (fn [] [nil nil nil])
+                    :open-chat!    (:open-chat! io)
+                    :schedule!     (:schedule! io)
+                    :cancel!       (:cancel! io)
+                    :on-opened!    (fn [] (swap! opened inc))
+                    :on-exhausted! (fn [] (swap! exhausted inc))})]
+    (cancel!)
+    (let [[tick _] (first @(:scheduled io))]
+      (tick))
+    (t/is (zero? @opened))
+    (t/is (zero? @exhausted) "a cancelled poll settles neither callback")))
 
 ;; --- start-token-wait! ---------------------------------------------------
 

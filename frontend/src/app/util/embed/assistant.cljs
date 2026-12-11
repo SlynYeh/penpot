@@ -263,6 +263,15 @@
   (boolean
    (and (string? doc-title) (not (str/blank? doc-title)))))
 
+(defn connect-success?
+  "Whether an `ai:connectX` payload reports a successful connection:
+  the truthy `success` field of the SDK event object. A missing,
+  non-object or flagless payload is a failure. Contract anchor: the
+  auto-open chat is gated on this."
+  [data]
+  (boolean
+   (and (object? data) (obj/get data "success"))))
+
 (defn open-chat-prompt
   "The prompt handed to `openChat`: the host supplied non-blank prompt,
   or the default when it was not provided."
@@ -305,16 +314,27 @@
   with `triggerAnswer` false. Until both the values and
   `open-chat-ready?` hold it re-checks through `schedule!` every
   `poll-ms`, at most `max-attempts` checks in total (the first one
-  runs immediately). Returns a cancel fn that clears any pending
-  schedule through `cancel!`."
-  [{:keys [values! open-chat! open-chat-ready? schedule! cancel!
-           max-attempts poll-ms]
+  runs immediately). `on-opened!` fires once right after `open-chat!`
+  is invoked; `on-exhausted!` fires once when the polling gives up
+  (either the tool or the values never showed up). Both are optional
+  and mutually exclusive — whichever settle path happens first wins,
+  the cancel fn settles neither. Returns a cancel fn that clears any
+  pending schedule through `cancel!`."
+  [{:keys [values! open-chat! open-chat-ready? on-opened! on-exhausted!
+           schedule! cancel! max-attempts poll-ms]
     :or {max-attempts auto-open-max-attempts
          poll-ms auto-open-poll-ms
          open-chat-ready? (constantly true)
+         on-opened! (constantly nil)
+         on-exhausted! (constantly nil)
          cancel! (constantly nil)}}]
   (let [cancelled? (volatile! false)
+        settled?   (volatile! false)
         timer      (volatile! nil)
+        settle!    (fn [callback]
+                     (when-not @settled?
+                       (vreset! settled? true)
+                       (callback)))
         tick!      (fn tick! [attempt]
                      (when-not @cancelled?
                        (let [[prompt attachments doc-title] (values!)
@@ -339,9 +359,11 @@
                            (if (< attempt max-attempts)
                              (vreset! timer
                                       (schedule! #(tick! (inc attempt)) poll-ms))
-                             (log/wrn :hint "assistant: auto-open polling exhausted"
-                                      :reason :open-chat-not-ready
-                                      :attempts attempt))
+                             (do
+                               (log/wrn :hint "assistant: auto-open polling exhausted"
+                                        :reason :open-chat-not-ready
+                                        :attempts attempt)
+                               (settle! on-exhausted!)))
 
                            (open-chat-request? prompt attachments)
                            (do
@@ -351,7 +373,8 @@
                                       :prompt-ready prompt-ready?
                                       :attachments-count attachments-count)
                              (open-chat! (open-chat-prompt prompt)
-                                         (build-open-chat-options attachments)))
+                                         (build-open-chat-options attachments))
+                             (settle! on-opened!))
 
                            doc-title-ready?
                            (do
@@ -359,15 +382,18 @@
                                       :branch :doc-title-placeholder
                                       :attempt attempt
                                       :doc-title-length (count doc-title))
-                             (open-chat! "" (build-doc-title-open-chat-options doc-title)))
+                             (open-chat! "" (build-doc-title-open-chat-options doc-title))
+                             (settle! on-opened!))
 
                            :else
                            (if (< attempt max-attempts)
                              (vreset! timer
                                       (schedule! #(tick! (inc attempt)) poll-ms))
-                             (log/wrn :hint "assistant: auto-open polling exhausted"
-                                      :reason :values-not-ready
-                                      :attempts attempt))))))]
+                             (do
+                               (log/wrn :hint "assistant: auto-open polling exhausted"
+                                        :reason :values-not-ready
+                                        :attempts attempt)
+                               (settle! on-exhausted!)))))))]
     (log/inf :hint "assistant: auto-open polling started"
              :poll-ms poll-ms
              :max-attempts max-attempts)

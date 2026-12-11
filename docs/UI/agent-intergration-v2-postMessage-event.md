@@ -41,7 +41,8 @@ window.X_Assistant.on("ai:createNewSession", (data) => {
 
 > Penpot 侧在 assistant tab 每次激活后订阅 `ai:createNewSession`，把 `sessionId`
 > 存入 localStorage（key: `penpot-assistant-session:<profileId>:<fileId>`），用于下次
-> 进入 tab 时通过 `changeSessionId` 恢复会话；tab 卸载时 `off` 退订。
+> 进入 tab 时通过 `changeSessionId` 恢复会话（恢复在 `ai:connectX` 成功后才执行，
+> 且仅在握手未提供 prompt/attachments 时进行）；tab 卸载时 `off` 退订。
 
 ---
 
@@ -131,11 +132,11 @@ SDK `init` 所需的参数不再经 postMessage 获取：
 
 | eventName | reqId | payload | 触发时机 |
 |---|---|---|---|
-| `initialized` | 无 | `{timestamp}` | 本地启动链全部完成才发：config 校验 + `EBEE_USER_KEY` 轮询取到 idToken → 注入 SDK script → `sdk.init` → `sdk.render` →（localStorage 有存档时）恢复会话。会话恢复失败走兜底仍会发 |
+| `initialized` | 无 | `{timestamp}` | 本地启动链全部完成才发：config 校验 + `EBEE_USER_KEY` 轮询取到 idToken → 注入 SDK script → `sdk.init` → `sdk.render` → 订阅 SDK 事件 → 收到 `ai:connectX` 成功 → 按握手值执行 `openChat`（有 prompt/attachments）或 `changeSessionId` 恢复会话（有 localStorage 存档）→ 动作结算。恢复/开聊失败走兜底仍会发 |
 | `afterSendMessage` | 无 | `{timestamp, ...ISessionData}` | SDK 聊天**发送消息完成**回调透传 |
 | `onMessageFinish` | 无 | `{timestamp, ...}` | SDK **单条消息生成结束**回调透传 |
 | `onSatisfactionRatingComplete` | 无 | `{timestamp, ...result}` | 用户**完成满意度评分**回调透传（评分组件常开） |
-| `ai:connectX` | 无 | `{timestamp, ...data}` | SDK 连接结果回调透传（`data.success` 原样透传） |
+| `ai:connectX` | 无 | `{timestamp, ...data}` | SDK 连接结果回调透传（`data.success` 原样透传）。iframe 内部把首个 `success` 当作 SDK init 完成信号：`getTools()` 此后才可用，并据此决定开聊还是恢复会话 |
 | `ai:tokenError` | 无 | `{timestamp}` | SDK token 校验失效回调透传 |
 | `ai:changeSession` | 无 | `{timestamp, oldSessionId, sessionId}` | SDK 会话切换回调透传 |
 | `ai:createNewSession` | 无 | `{timestamp, ...data}` | SDK 新建会话回调透传（iframe 内部同时持久化该会话） |
@@ -143,21 +144,23 @@ SDK `init` 所需的参数不再经 postMessage 获取：
 所有事件均为一次性转发（无重发无超时）。
 
 四个 `ai:*` 事件是 SDK 事件（`window.X_Assistant.on` 订阅，见文档开头），在
-assistant tab 就绪后订阅转发——订阅是上行 `initialized` 之前的最后一步
-（SDK init → render → 会话恢复全部完成后）：一次性转发（无重发无超时），
-payload 统一 `{timestamp, ...sdkData}`。在此之前触发的 SDK 事件都会漏发，
-包括会话恢复调用本身引发的 `ai:changeSession`；宿主收到 `initialized` 后，
-后续所有 SDK 事件都会转发，可把它当作监听同步点。init 阶段没有鉴权失败的
-专用上行信号（`getInitParams` 已移除）：`ai:tokenError` 只有在订阅之后触发
-才会转发，取不到 token 的情况只体现在 iframe 日志的 `:token-missing`。
+assistant tab 的 SDK init → render 完成后订阅转发，`initialized` 则要等首个
+`ai:connectX` 成功触发的动作（开聊或恢复会话）结算后才上行：一次性转发
+（无重发无超时），payload 统一 `{timestamp, ...sdkData}`。在订阅之前触发的
+SDK 事件都会漏发，因此 SDK 必须在 init 完成、事件订阅生效之后才发出
+`ai:connectX`；宿主收到 `initialized` 后，后续所有 SDK 事件都会转发，可把它
+当作监听同步点。init 阶段没有鉴权失败的专用上行信号（`getInitParams` 已移除）：
+`ai:tokenError` 只有在订阅之后触发才会转发，取不到 token 的情况只体现在
+iframe 日志的 `:token-missing`。
 
 ### 时序
 
 ```
 tab 挂载 ─→ config 校验(appName/agentId/skillName, 缺失立即错误态)
   └→ EBEE_USER_KEY 轮询(首次立即, 至多 10 次检查/9 个间隔/约 4.5s)
-       └→ 注入SDK script → init → render → [恢复上次会话]
-            └→ initialized 上行        ← 此刻 assistant 才算"就绪"
+       └→ 注入SDK script → init → render → 订阅 SDK 事件
+            └→ ai:connectX 成功 ─→ 有 prompt/attachments? openChat : changeSessionId 恢复会话
+                 └→ initialized 上行   ← 动作结算后 assistant 才算"就绪"
 会话期间: afterSendMessage / onMessageFinish / onSatisfactionRatingComplete /
           ai:* 事件按需上行
 tab 卸载/重试: 不发送任何告别消息，连接静默关闭

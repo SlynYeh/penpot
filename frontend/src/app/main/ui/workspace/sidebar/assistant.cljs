@@ -22,20 +22,23 @@
   script node, clears `window.X_Assistant` and closes the connection.
   Since v2 the last session of the (profile, file) pair is remembered
   in localStorage: re-entering the tab restores it through
-  changeSessionId instead of always starting a new one. v3 waits for
-  the SDK to expose changeSessionId (a poll, at most 10 x 500ms)
-  before restoring — reading it once right after render raced the
-  SDK's own tool setup — keeps the cache when the tool never shows up
-  (unknown state, retried on the next entry) and only clears it when
-  a real changeSessionId call fails; the memory is bounded to the
-  x-front session cache max files (default 20) most recently used
-  files per profile, refreshing the timestamp on every save and on a
-  successful restore.
-  Right after the SDK is initialized, a prompt, attachments and/or docTitle
-  received on the embed credentials handshake (app.util.embed)
-  auto-open a chat; the values and the current SDK `openChat` tool are
-  polled every 1s, at most 20 checks, because either side may still be
-  initializing.
+  changeSessionId instead of always starting a new one. A successful
+  `ai:connectX` is the SDK's init-finished signal (getTools() is not
+  usable before it): its FIRST success decides the tab action — a
+  prompt/attachments on the embed credentials handshake
+  (app.util.embed) opens the chat through openChat; otherwise, when a
+  session was saved, changeSessionId restores it (a poll, at most
+  10 x 500ms, waits for the tool; the cache is kept when it never shows
+  up and cleared only when a real changeSessionId call fails). A
+  docTitle-only handshake does not suppress the restore: the title is
+  attached afterwards through the newSession:false openChat. When the
+  prompted chat is chosen the openChat tool is polled every 1s, at most
+  20 checks, and a tool that never shows up falls back to the restore.
+  The memory is bounded to the x-front session cache max files
+  (default 20) most recently used files per profile, refreshing the
+  timestamp on every save and on a successful restore. The
+  `initialized` event and the UI's ready state wait until the chosen
+  action settles.
   Since v3 the panel also injects the canvas selection: the before-send
   hook appends, to every text message, the diff between the current
   selection and what the conversation already received (an incremental
@@ -339,11 +342,20 @@
        (let [cancelled? (volatile! false)
              ;; Cancel fns of the restore wait, of the idToken wait
              ;; started in the body below and of the prompt/attachments
-             ;; poll started in ready!, all invoked by the unmount
+             ;; poll started from ai:connectX, all invoked by the unmount
              ;; cleanup.
              restore-cancel   (volatile! nil)
              token-cancel     (volatile! nil)
              auto-open-cancel (volatile! nil)
+             ;; A successful ai:connectX is the SDK's "init finished"
+             ;; signal: its FIRST success decides the action of this tab
+             ;; session (handshake chat or session restore), later
+             ;; expert switches must not re-run it.
+             decided*         (volatile! false)
+             ;; finish! can be reached from several settle paths (the
+             ;; openChat dispatch or any restore outcome); the host must
+             ;; see exactly one initialized and the UI one :ready.
+             finished*        (volatile! false)
              ;; v3: the selection context of the send that is not
              ;; acknowledged yet ({:key [file-id session-id]
              ;; :cache next-cache}): enrich-message stashes it,
@@ -377,6 +389,17 @@
                 (log/wrn :hint "assistant: session setup failed"
                          :reason reason :data data)
                 (advance! [:error reason])))
+
+             finish!
+             (fn []
+               (when (and (not @cancelled?)
+                          (not @finished*))
+                 (vreset! finished* true)
+                 ;; Only now — after the ai:connectX success and the
+                 ;; action it chose (openChat dispatch or the restore
+                 ;; outcome) — is the assistant really up.
+                 (post-event! "initialized" #js {"timestamp" (now-ts)})
+                 (advance! :ready)))
 
              ;; v3: two-arity — the SDK may pass the session id as the
              ;; hook's SECOND argument (see assistant/sdk-session-id);
@@ -452,12 +475,15 @@
 
              ;; v3: ai:changeSession is out of the generic forwarding —
              ;; it must also sync the locally tracked session id and the
-             ;; cache (change-session-handler below). The other events
-             ;; keep flowing exactly as before.
+             ;; cache (change-session-handler below). ai:connectX is out
+             ;; too: it also gates the handshake chat auto-open
+             ;; (connect-handler below). The other events keep flowing
+             ;; exactly as before.
              sdk-forward-handlers
              (into {}
                    (comp (remove #(or (= "ai:createNewSession" %)
-                                      (= "ai:changeSession" %)))
+                                      (= "ai:changeSession" %)
+                                      (= "ai:connectX" %)))
                          (map (fn [event-name] [event-name (forward! event-name)])))
                    assistant/sdk-forward-events)
 
@@ -522,89 +548,85 @@
                  (post-event! "ai:changeSession" (event-payload data))))
 
              start-auto-open!
+             (fn start-auto-open!
+               ([] (start-auto-open! {}))
+               ([{:keys [on-opened! on-exhausted!]
+                  :or {on-opened! finish!
+                       on-exhausted! finish!}}]
+                ;; Only the FIRST successful ai:connectX of this tab
+                ;; session auto-opens the handshake chat: a later expert
+                ;; switch must not reopen it. The live cancel fn doubles
+                ;; as the "already started" marker (cleanup nils it, but
+                ;; cancelled? then guards any late handler).
+                (when (nil? @auto-open-cancel)
+                  (let [resolved-open-chat! (volatile! nil)]
+                    (vreset! auto-open-cancel
+                             (assistant/start-auto-open!
+                              {:values! (fn []
+                                          [(embed/prompt)
+                                           (embed/attachments)
+                                           (embed/doc-title)])
+                               :open-chat-ready? (fn []
+                                                   (let [open-chat! (:open-chat! (fresh-sdk-tools))]
+                                                     (vreset! resolved-open-chat! open-chat!)
+                                                     (some? open-chat!)))
+                               :open-chat! (fn [prompt options]
+                                             ;; Never log the values
+                                             ;; themselves: the prompt may be
+                                             ;; sensitive host content.
+                                             (when-let [open-chat! @resolved-open-chat!]
+                                               (vreset! resolved-open-chat! nil)
+                                               (let [attachments (obj/get options "attachments")]
+                                                 (log/inf :hint "assistant: dispatching SDK openChat"
+                                                          :prompt-length (when (string? prompt) (count prompt))
+                                                          :trigger-answer (obj/get options "triggerAnswer")
+                                                          :new-session (obj/get options "newSession")
+                                                          :attachments-count (if (array? attachments)
+                                                                               (alength attachments)
+                                                                               0)))
+                                               (try
+                                                 (let [result (open-chat! prompt options)
+                                                       thenable? (and (some? result)
+                                                                      (fn? (obj/get result "then")))]
+                                                   (log/inf :hint "assistant: SDK openChat dispatched"
+                                                            :async thenable?)
+                                                   (when thenable?
+                                                     (-> (adopt-sdk-result result)
+                                                         (p/then
+                                                          (fn [_]
+                                                            (log/inf :hint "assistant: SDK openChat resolved")))
+                                                         (p/catch
+                                                          (fn [cause]
+                                                            (log/wrn :hint "assistant: SDK openChat rejected"
+                                                                     :cause cause))))))
+                                                 (catch :default cause
+                                                   (log/wrn :hint "assistant: auto open chat failed"
+                                                            :cause cause)))))
+                               :on-opened! on-opened!
+                               :on-exhausted! on-exhausted!
+                               :schedule! js/setTimeout
+                               :cancel!  js/clearTimeout}))))))
+
+             ;; Runs only after a successful ai:connectX (the SDK tools
+             ;; are unusable before init finishes). It either restores
+             ;; the last session via changeSessionId or, when no session
+             ;; was saved, does nothing — but it always settles the UI
+             ;; through continue!, which also performs the doc-title-only
+             ;; attach (that branch keeps the current session, so it
+             ;; complements a restore instead of replacing it).
+             restore!
              (fn []
-               (let [resolved-open-chat! (volatile! nil)]
-                 (vreset! auto-open-cancel
-                          (assistant/start-auto-open!
-                           {:values! (fn []
-                                       [(embed/prompt)
-                                        (embed/attachments)
-                                        (embed/doc-title)])
-                            :open-chat-ready? (fn []
-                                                (let [open-chat! (:open-chat! (fresh-sdk-tools))]
-                                                  (vreset! resolved-open-chat! open-chat!)
-                                                  (some? open-chat!)))
-                            :open-chat! (fn [prompt options]
-                                          ;; Never log the values
-                                          ;; themselves: the prompt may be
-                                          ;; sensitive host content.
-                                          (when-let [open-chat! @resolved-open-chat!]
-                                            (vreset! resolved-open-chat! nil)
-                                            (let [attachments (obj/get options "attachments")]
-                                              (log/inf :hint "assistant: dispatching SDK openChat"
-                                                       :prompt-length (when (string? prompt) (count prompt))
-                                                       :trigger-answer (obj/get options "triggerAnswer")
-                                                       :new-session (obj/get options "newSession")
-                                                       :attachments-count (if (array? attachments)
-                                                                            (alength attachments)
-                                                                            0)))
-                                            (try
-                                              (let [result (open-chat! prompt options)
-                                                    thenable? (and (some? result)
-                                                                   (fn? (obj/get result "then")))]
-                                                (log/inf :hint "assistant: SDK openChat dispatched"
-                                                         :async thenable?)
-                                                (when thenable?
-                                                  (-> (adopt-sdk-result result)
-                                                      (p/then
-                                                       (fn [_]
-                                                         (log/inf :hint "assistant: SDK openChat resolved")))
-                                                      (p/catch
-                                                       (fn [cause]
-                                                         (log/wrn :hint "assistant: SDK openChat rejected"
-                                                                  :cause cause))))))
-                                              (catch :default cause
-                                                (log/wrn :hint "assistant: auto open chat failed"
-                                                         :cause cause)))))
-                            :schedule! js/setTimeout
-                            :cancel!  js/clearTimeout}))))
-
-             ready!
-             (fn [^js sdk tools]
-               (when-not @cancelled?
-                 (reset! sdk-tools* tools)
-                 (log/inf :hint "assistant: SDK ready, starting auto-open polling"
-                          :initial-open-chat-ready (some? (:open-chat! tools)))
-                 (when-let [on (when (object? sdk) (obj/get sdk "on"))]
-                   (when (fn? on)
-                     (doseq [[event-name handler] sdk-forward-handlers]
-                       (try
-                         (on event-name handler)
-                         (catch :default cause
-                           (log/wrn :hint "assistant: could not subscribe to the SDK event"
-                                    :event event-name :cause cause))))
-                     (try
-                       (on "ai:createNewSession" create-session-handler)
-                       (on "ai:changeSession" change-session-handler)
-                       (catch :default cause
-                         (log/wrn :hint "assistant: could not subscribe to the SDK session events"
-                                  :cause cause)))))
-                 ;; The host may have handed over values before or while
-                 ;; this tab was initializing. Start polling even when the
-                 ;; SDK has not exposed getTools().openChat yet; each check
-                 ;; re-extracts the current tool before consuming the values.
-                 (start-auto-open!)
-                 ;; Only now, with init, render and (when applicable) the
-                 ;; session restore settled, is the assistant really up.
-                 (post-event! "initialized" #js {"timestamp" (now-ts)})
-                 (advance! :ready)))
-
-             restore-and-ready!
-             (fn [^js sdk]
                (let [saved-id (assistant/load-saved-session-id
                                (mf/ref-val profile-id-ref)
                                (mf/ref-val file-id-ref))
-                     tools    (assistant/extract-sdk-tools sdk)
+
+                     continue!
+                     (fn []
+                       (if (and (nil? @auto-open-cancel)
+                                (assistant/open-chat-doc-title-request?
+                                 (embed/doc-title)))
+                         (start-auto-open!)
+                         (finish!)))
 
                      ;; The restore outcome handlers, kept out of the
                      ;; opts map below so each path stays readable.
@@ -615,7 +637,7 @@
                           (mf/ref-val profile-id-ref)
                           (mf/ref-val file-id-ref))
                          (reset! session-id* saved-id)
-                         (ready! sdk tools)))
+                         (continue!)))
 
                      on-failed!
                      (fn [cause]
@@ -641,9 +663,7 @@
                                            :cause cause)))
                            (log/wrn :hint
                                     "assistant: no SDK changeSessionId available after a failed restore"))
-                         ;; arms the UI whether or not a fresh session
-                         ;; could be armed, exactly once
-                         (ready! sdk tools)))
+                         (continue!)))
 
                      on-exhausted!
                      (fn []
@@ -652,16 +672,17 @@
                                 :attempts assistant/restore-max-attempts)
                        (when-not @cancelled?
                          (reset! session-id* nil)
-                         (ready! sdk tools)))]
+                         (continue!)))]
                  (if (nil? saved-id)
-                   (ready! sdk tools)
+                   (continue!)
                    (vreset! restore-cancel
                             (assistant/start-restore-wait!
                              {:tools!     (fn [] (:change-session-id! (fresh-sdk-tools)))
                               :schedule!  js/setTimeout
                               :cancel!    js/clearTimeout
                               ;; :ready! below is the UTIL callback
-                              ;; "tool found", not the component's ready!
+                              ;; "tool found", not the component's
+                              ;; finish!
                               :ready!     (fn [change!]
                                             ;; settle-restore! owns the
                                             ;; outcome discrimination
@@ -675,6 +696,57 @@
                                               :on-restored! on-restored!
                                               :on-failed!   on-failed!}))
                               :exhausted! on-exhausted!})))))
+
+             ;; ai:connectX is both forwarded to the host page (the contract is
+             ;; unchanged) and the SDK's "init finished" signal: the FIRST
+             ;; success decides what this tab session does — the handshake
+             ;; chat when the embed carried a prompt/attachments, the
+             ;; previous-session restore otherwise. getTools() is only
+             ;; valid once init finished, so nothing may call it before
+             ;; this event; the snapshot is taken here.
+             connect-handler
+             (fn [data]
+               (when (and (not @cancelled?)
+                          (not @decided*)
+                          (assistant/connect-success? data))
+                 (vreset! decided* true)
+                 (reset! sdk-tools* (fresh-sdk-tools))
+                 (if (assistant/open-chat-request? (embed/prompt) (embed/attachments))
+                   ;; Prompt/attachments: only openChat, never
+                   ;; changeSessionId. If the SDK never exposes the
+                   ;; openChat tool within the poll window, restore the
+                   ;; last session instead so the tab still ends usable.
+                   (do
+                     (log/inf :hint "assistant: SDK connected, opening the handshake chat")
+                     (start-auto-open! {:on-exhausted! restore!}))
+                   (do
+                     (log/inf :hint "assistant: SDK connected, restoring the previous session")
+                     (restore!))))
+               (post-event! "ai:connectX" (event-payload data)))
+
+             arm-ready!
+             (fn [^js sdk]
+               (when-not @cancelled?
+                 (log/inf :hint "assistant: SDK init/render done, waiting for ai:connectX")
+                 (when-let [on (when (object? sdk) (obj/get sdk "on"))]
+                   (when (fn? on)
+                     (doseq [[event-name handler] sdk-forward-handlers]
+                       (try
+                         (on event-name handler)
+                         (catch :default cause
+                           (log/wrn :hint "assistant: could not subscribe to the SDK event"
+                                    :event event-name :cause cause))))
+                     (try
+                       (on "ai:createNewSession" create-session-handler)
+                       (on "ai:changeSession" change-session-handler)
+                       (on "ai:connectX" connect-handler)
+                       (catch :default cause
+                         (log/wrn :hint "assistant: could not subscribe to the SDK session events"
+                                  :cause cause)))))
+                 ;; initialized and :ready are NOT sent here anymore: the
+                 ;; connectX handler above triggers the action, and
+                 ;; finish! runs once that action settles.
+                 nil))
 
              init-and-render!
              (fn [^js sdk id-token]
@@ -695,7 +767,7 @@
                                  (adopt-sdk-result (.render sdk mount-dom-id))))
                        (p/then (fn [_]
                                  (when-not @cancelled?
-                                   (restore-and-ready! sdk))))
+                                   (arm-ready! sdk))))
                        (p/catch
                         (fn [cause]
                           (log/err :hint "assistant: SDK initialization failed" :cause cause)
@@ -797,6 +869,7 @@
                        (off event-name handler))
                      (off "ai:createNewSession" create-session-handler)
                      (off "ai:changeSession" change-session-handler)
+                     (off "ai:connectX" connect-handler)
                      (catch :default _ nil))))
                (try
                  (let [destroy (obj/get sdk "destroy")]

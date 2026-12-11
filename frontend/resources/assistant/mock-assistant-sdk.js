@@ -677,6 +677,16 @@
       }
 
       logLine("mock SDK rendered (mount: " + mountId + ")");
+
+      // Simulated connection result: the real SDK emits ai:connectX
+      // once its backend connection settles. Deferred to a macrotask
+      // so the Penpot session has already subscribed (it subscribes in
+      // the promise continuation of init/render) when this fires —
+      // without it the dev host never exercises the auto-open chat.
+      setTimeout(function () {
+        emit("ai:connectX", { success: true, message: "connected" });
+        logLine("ai:connectX <- success");
+      }, 0);
     },
 
     destroy: function () {

@@ -32,6 +32,24 @@
   one-time guide after this one."
   ::help-guide-dismissed)
 
+(def ^:private quick-start-url "https://doc.cmbchina.com/f/v?id=_4b0IMo")
+
+(mf/defc quick-start-notice*
+  []
+  (let [dismissed* (mf/use-state #(get storage/global ::quick-start-dismissed false))
+        dismiss!   (mf/use-fn
+                    (fn []
+                      (swap! storage/global assoc ::quick-start-dismissed true)
+                      (reset! dismissed* true)))]
+    (when-not @dismissed*
+      [:aside {:class (stl/css :quick-start-notice)}
+       [:span {:class (stl/css :quick-start-play) :aria-hidden true} deprecated-icon/play]
+       [:span {:class (stl/css :quick-start-label)} (tr "workspace.quick-start.message")]
+       [:a {:href quick-start-url :target "_blank" :rel "noopener noreferrer"}
+        (tr "workspace.quick-start.watch")]
+       [:button {:type "button" :aria-label (tr "labels.close") :on-click dismiss!}
+        deprecated-icon/close]])))
+
 ;; --- Help center menu
 
 (mf/defc help-center-menu*
@@ -204,6 +222,16 @@
                                      :id          "help-menu-beginner-guide"}
              [:span {:class (stl/css :item-name)}
               (tr "workspace.header.help.option.beginner-guide")]])
+
+          [:li {:role "none"}
+           [:a {:class (stl/css :help-menu-item)
+                :role "menuitem"
+                :href quick-start-url
+                :target "_blank"
+                :rel "noopener noreferrer"
+                :on-click close-menu}
+            [:span {:class (stl/css :item-name)}
+             (tr "workspace.quick-start.menu")]]]
 
           (when cf/learning-center-uri
             [:> dropdown-menu-item* {:class (stl/css :help-menu-item)

@@ -29,6 +29,7 @@
    [app.main.ui.workspace.comments :refer [comments-sidebar*]]
    [app.main.ui.workspace.context-menu :refer [context-menu*]]
    [app.main.ui.workspace.coordinates :as coordinates]
+   [app.main.ui.workspace.help-center-menu :refer [quick-start-notice*]]
    [app.main.ui.workspace.keymap-panel :refer [keymap-panel*]]
    [app.main.ui.workspace.libraries]
    [app.main.ui.workspace.nudge]
@@ -95,6 +96,8 @@
 
         node-ref (use-resize-observer on-resize)]
     [:*
+     [:> quick-start-notice*]
+
      (when (not ^boolean hide-ui?)
        [:> palette* {:layout layout
                      :on-change-size on-resize-palette}])

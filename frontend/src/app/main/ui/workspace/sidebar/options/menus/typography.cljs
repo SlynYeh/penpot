@@ -699,6 +699,7 @@
 
           (when-not is-local
             [:> button* {:variant "secondary"
+                         :style {:display "none"}
                          :on-click navigate-to-library}
              (tr "workspace.assets.typography.go-to-edit")])])])))
 

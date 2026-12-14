@@ -148,7 +148,11 @@ globalThis.penpotAutoUnbindLibraryIds = ["caf3ed7a-ac34-8165-8008-1fb0a074f9a9"]
   // Docker 部署: 可用环境变量 PENPOT_X_FRONT_SDK 覆盖此默认值
   // (由 nginx-entrypoint.sh 校验后追加赋值, 优先级更高; 非法值保留默认并告警;
   // 设为 none 则清空)。
-  globalThis.penpotXFrontSdk = "";
+  // 同源的助手模拟页使用随项目提供的 SDK。
+  var host = window.frameElement && window.frameElement.ownerDocument.location;
+  globalThis.penpotXFrontSdk = host && host.pathname.endsWith("/assistant/dev-host.html")
+    ? new URL("mock-assistant-sdk.js", host.href).href
+    : "";
 })();
 
 (function () {

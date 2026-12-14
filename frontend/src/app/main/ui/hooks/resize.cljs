@@ -22,10 +22,7 @@
 
 (def last-resize-type nil)
 
-(defn- get-initial-state
-  [initial file-id key]
-  (let [saved (dm/get-in storage/user [::state file-id key])]
-    (d/nilv saved initial)))
+(defonce ^:private page-sizes (atom {}))
 
 (defn- update-persistent-state
   [data file-id key size]
@@ -63,7 +60,8 @@
   ([key initial min-val max-val axis negate? resize-type on-change-size]
    (let [file-id        (mf/use-ctx ctx/current-file-id)
 
-         current-size*  (mf/use-state #(get-initial-state initial file-id key))
+         size-store     (if (= key :left-sidebar-width) page-sizes storage/user)
+         current-size*  (mf/use-state #(get-in @size-store [::state file-id key] initial))
          current-size   (deref current-size*)
 
          parent-ref     (mf/use-ref nil)
@@ -84,12 +82,11 @@
 
          set-size
          (mf/use-fn
-          (mf/deps file-id key min-val max-val window-height)
+          (mf/deps file-id key min-val max-val window-height size-store)
           (fn [new-size]
             (let [new-size (mth/clamp new-size min-val max-val)]
               (reset! current-size* new-size)
-              ;; Save the new size in the local storage for this file and this specific node.
-              (swap! storage/user update-persistent-state file-id key new-size))))
+              (swap! size-store update-persistent-state file-id key new-size))))
 
          on-pointer-down
          (mf/use-fn

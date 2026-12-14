@@ -527,11 +527,27 @@
 
           logIncoming(data);
 
-          // initialized / afterSendMessage / onMessageFinish /
-          // onSatisfactionRatingComplete / ai:* — one way notifications,
-          // logged above. There is no ready handshake and no getInitParams
-          // any more: the init values come from the environment config
-          // (appName/agentId/skillName) and EBEE_USER_KEY (idToken).
+          // Older preview bundles request init parameters from the same-origin host.
+          if (event.origin === window.location.origin &&
+              (data.eventName === "ready" || data.eventName === "getInitParams")) {
+            var payload = { ok: true };
+            if (data.eventName === "getInitParams") {
+              var config = iframe.contentWindow;
+              payload.reqId = data.reqId;
+              payload.params = {
+                appName: config.penpotXFrontAppName,
+                agentId: config.penpotXFrontAgentId,
+                skillName: config.penpotXFrontSkillName,
+                idToken: ebeeSim.checked ? ebeeToken.value.trim() : ""
+              };
+            }
+            event.source.postMessage({
+              scope: SCOPE,
+              type: "AI_ASSISTANT_RESPONSE",
+              eventName: data.eventName,
+              payload: payload
+            }, event.origin);
+          }
         });
 
         // ---- selection mock (window.__penpotAssistantTest) -----------

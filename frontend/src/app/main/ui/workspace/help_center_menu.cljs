@@ -185,6 +185,16 @@
            [:span {:class (stl/css :item-name)}
             (tr "workspace.header.help.option.shortcuts")]]
 
+          (when cf/faq-uri
+            [:> dropdown-menu-item* {:class (stl/css :help-menu-item)
+                                     :on-click    open-faq
+                                     :on-key-down (fn [event]
+                                                    (when (kbd/enter? event)
+                                                      (open-faq event)))
+                                     :id          "help-menu-faq"}
+             [:span {:class (stl/css :item-name)}
+              (tr "workspace.header.help.option.faq")]])
+
           (when cf/show-beginner-guide
             [:> dropdown-menu-item* {:class (stl/css :help-menu-item)
                                      :on-click    open-beginner-guide
@@ -203,17 +213,7 @@
                                                       (open-tutorials event)))
                                      :id          "help-menu-tutorials"}
              [:span {:class (stl/css :item-name)}
-              (tr "workspace.header.help.option.tutorials")]])
-
-          (when cf/faq-uri
-            [:> dropdown-menu-item* {:class (stl/css :help-menu-item)
-                                     :on-click    open-faq
-                                     :on-key-down (fn [event]
-                                                    (when (kbd/enter? event)
-                                                      (open-faq event)))
-                                     :id          "help-menu-faq"}
-             [:span {:class (stl/css :item-name)}
-              (tr "workspace.header.help.option.faq")]])]])]
+              (tr "workspace.header.help.option.tutorials")]])]])]
 
      ;; The guide popover stays OUTSIDE .help-wrapper: it is anchored to the
      ;; aside.left-settings-bar (see scss), not to the trigger.

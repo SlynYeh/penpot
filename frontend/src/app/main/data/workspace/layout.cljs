@@ -65,7 +65,7 @@
   #{:sitemap
     :layers
     :element-options
-    :rulers
+    :hide-palettes
     :display-guides
     :display-comments
     :snap-guides
@@ -175,10 +175,11 @@
   "A map of layout flags that should be persisted in local storage; the
   value corresponds to the key that will be used for save the data in
   storage object. It should be namespace qualified."
-  {:hide-palettes :app.main.data.workspace/hide-palettes?
-   :colorpalette :app.main.data.workspace/show-colorpalette?
-   :textpalette :app.main.data.workspace/show-textpalette?
-   :rulers :app.main.data.workspace/show-rulers?
+  ;; The old keys include automatically saved open palettes and visible rulers.
+  {:hide-palettes ::hide-palettes?
+   :colorpalette ::show-colorpalette?
+   :textpalette ::show-textpalette?
+   :rulers ::show-rulers?
    :display-comments :app.main.data.workspace/show-comments?})
 
 (defn load-layout-flags

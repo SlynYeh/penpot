@@ -25,9 +25,9 @@
 (def right-sidebar-default-max-width 768)
 
 ;; Width used while the AI assistant tab is the active right-sidebar tab.
-(def assistant-sidebar-width 518)
+(def assistant-sidebar-width 420)
 
-(def left-sidebar-default-width 318)
+(def left-sidebar-default-width 280)
 (def left-sidebar-default-max-width 500)
 
 (def page-metadata

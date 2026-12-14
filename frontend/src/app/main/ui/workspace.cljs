@@ -64,6 +64,7 @@
 
   (let [palete-size (mf/use-state nil)
         selected    (mf/deref refs/selected-shapes)
+        read-only?  (mf/use-ctx ctx/workspace-read-only?)
         page-id     (get page :id)
 
         vport       (mf/deref refs/workspace-vport)
@@ -96,7 +97,8 @@
 
         node-ref (use-resize-observer on-resize)]
     [:*
-     [:> quick-start-notice*]
+     (when-not (or read-only? (beginner-guide/current-view-mode?))
+       [:> quick-start-notice*])
 
      (when (not ^boolean hide-ui?)
        [:> palette* {:layout layout

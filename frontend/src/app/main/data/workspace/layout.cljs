@@ -175,11 +175,8 @@
   "A map of layout flags that should be persisted in local storage; the
   value corresponds to the key that will be used for save the data in
   storage object. It should be namespace qualified."
-  ;; The old keys include automatically saved open palettes and visible rulers.
-  {:hide-palettes ::hide-palettes?
-   :colorpalette ::show-colorpalette?
-   :textpalette ::show-textpalette?
-   :rulers ::show-rulers?
+  ;; Palette visibility is only kept for the current workspace session.
+  {:rulers ::show-rulers?
    :display-comments :app.main.data.workspace/show-comments?})
 
 (defn load-layout-flags

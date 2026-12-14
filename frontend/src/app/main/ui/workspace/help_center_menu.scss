@@ -220,10 +220,21 @@
   }
 }
 
+.video-guide-row {
+  position: relative;
+}
+
+.video-guide-row > button {
+  border: 0;
+  text-align: start;
+  cursor: pointer;
+}
+
 .hint-popover {
   position: absolute;
-  top: 0;
-  left: calc(100% + #{px2rem(6)});
+  top: 50%;
+  transform: translateY(-50%);
+  left: calc(100% + var(--sp-xs) + #{px2rem(6)});
   z-index: var(--z-index-dropdown);
   display: flex;
   flex-direction: column;

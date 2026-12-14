@@ -174,22 +174,6 @@
 
       (when show-menu?
         [:div {:class (stl/css :help-flyout)}
-         (when hint?
-           [:div {:class (stl/css :hint-popover)
-                  :role "status"
-                  :data-no-close true
-                  :on-click (fn [event]
-                              (dom/stop-propagation event))}
-            [:span {:class (stl/css :hint-arrow)}]
-            [:div {:class (stl/css :hint-body)}
-             (tr "workspace.header.help.hint.body")]
-            [:div {:class (stl/css :hint-footer)}
-             [:button {:class (stl/css :hint-got-it)
-                       :type "button"
-                       :data-no-close true
-                       :on-click acknowledge-hint!}
-              (tr "workspace.header.help.guide.got-it")]]])
-
          [:> dropdown-menu* {:show true
                              :id "workspace-help-center-menu"
                              :on-close close-menu
@@ -214,14 +198,29 @@
               (tr "workspace.header.help.option.faq")]])
 
           (when cf/show-beginner-guide
-            [:> dropdown-menu-item* {:class (stl/css :help-menu-item)
-                                     :on-click    open-beginner-guide
-                                     :on-key-down (fn [event]
-                                                    (when (kbd/enter? event)
-                                                      (open-beginner-guide event)))
-                                     :id          "help-menu-beginner-guide"}
-             [:span {:class (stl/css :item-name)}
-              (tr "workspace.header.help.option.beginner-guide")]])
+            [:li {:class (stl/css :video-guide-row) :role "none"}
+             [:button {:class (stl/css :help-menu-item)
+                       :id "help-menu-beginner-guide"
+                       :type "button"
+                       :role "menuitem"
+                       :on-click open-beginner-guide}
+              [:span {:class (stl/css :item-name)}
+               (tr "workspace.header.help.option.beginner-guide")]]
+             (when hint?
+               [:div {:class (stl/css :hint-popover)
+                      :role "status"
+                      :data-no-close true
+                      :on-click (fn [event]
+                                  (dom/stop-propagation event))}
+                [:span {:class (stl/css :hint-arrow)}]
+                [:div {:class (stl/css :hint-body)}
+                 (tr "workspace.header.help.hint.body")]
+                [:div {:class (stl/css :hint-footer)}
+                 [:button {:class (stl/css :hint-got-it)
+                           :type "button"
+                           :data-no-close true
+                           :on-click acknowledge-hint!}
+                  (tr "workspace.header.help.guide.got-it")]]])])
 
           [:li {:role "none"}
            [:a {:class (stl/css :help-menu-item)
